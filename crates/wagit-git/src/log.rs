@@ -62,17 +62,17 @@ pub fn recent_commits(
     // rather than a failure - this `?` used to propagate all the way out
     // of `build_snapshot`, so `git init` followed by `wagit` exited before
     // drawing anything at all.
-    let Some(head_id) = crate::refs::head_commit_id(&repo)? else {
+    let Some(head_id) = crate::refs::head_commit_id(repo)? else {
         return Ok(Vec::new());
     };
-    let decorations = crate::refs::decorations(&repo);
+    let decorations = crate::refs::decorations(repo);
 
     repo.rev_walk([head_id])
         .sorting(Sorting::ByCommitTime(CommitTimeOrder::NewestFirst))
         .all()
         .map_err(wrap)?
         .take(limit)
-        .map(|info| to_commit(&repo, info.map_err(wrap)?, &decorations))
+        .map(|info| to_commit(repo, info.map_err(wrap)?, &decorations))
         .collect()
 }
 
@@ -88,7 +88,7 @@ pub fn entries(repository: &crate::Repository, args: &LogArgs) -> Result<Vec<Log
     // `--decorate` off means not looking ref labels up at all, rather than
     // dropping a flag: wagit reads them from gix keyed by `%H`, not `%D`.
     let decorations = if args.decorate {
-        crate::refs::decorations(&repo)
+        crate::refs::decorations(repo)
     } else {
         Default::default()
     };
@@ -141,23 +141,23 @@ fn commits_excluding(
 /// asking (see `snapshot::shows_unpushed`).
 pub fn unpushed_commits(repository: &crate::Repository) -> Result<Vec<Commit>, GitError> {
     let repo = repository.gix();
-    let Some((_, upstream)) = crate::refs::upstream_ref(&repo) else {
+    let Some((_, upstream)) = crate::refs::upstream_ref(repo) else {
         return Ok(Vec::new());
     };
     // Nothing can be unpushed before the first commit, even with an
     // upstream configured - which is reachable, since `branch.<n>.merge`
     // is only config.
-    let Some(head_id) = crate::refs::head_commit_id(&repo)? else {
+    let Some(head_id) = crate::refs::head_commit_id(repo)? else {
         return Ok(Vec::new());
     };
-    commits_excluding(&repo, head_id, Some(upstream))
+    commits_excluding(repo, head_id, Some(upstream))
 }
 
 /// Magit's `Unpulled from <upstream>`: `..@{upstream}` - what the upstream
 /// has that HEAD does not.
 pub fn unpulled_commits(repository: &crate::Repository) -> Result<Vec<Commit>, GitError> {
     let repo = repository.gix();
-    let Some((_, upstream)) = crate::refs::upstream_ref(&repo) else {
+    let Some((_, upstream)) = crate::refs::upstream_ref(repo) else {
         return Ok(Vec::new());
     };
     // Not `head_id().ok()`: on an unborn branch that yields `None`, which
@@ -165,35 +165,35 @@ pub fn unpulled_commits(repository: &crate::Repository) -> Result<Vec<Commit>, G
     // upstream's *entire* history as unpulled. Magit shows no such
     // section - its `..@{upstream}` revision is `fatal: no such branch:
     // '..'` before the first commit, so the section comes back empty.
-    let Some(head_id) = crate::refs::head_commit_id(&repo)? else {
+    let Some(head_id) = crate::refs::head_commit_id(repo)? else {
         return Ok(Vec::new());
     };
-    commits_excluding(&repo, upstream, Some(head_id))
+    commits_excluding(repo, upstream, Some(head_id))
 }
 
 /// Magit's `Unpushed to <push-remote>`: `@{push}..`. Empty when no push
 /// remote resolves - `refs::push_ref` already answers that.
 pub fn unpushed_to_push_remote(repository: &crate::Repository) -> Result<Vec<Commit>, GitError> {
     let repo = repository.gix();
-    let Some((_, push)) = crate::refs::push_ref(&repo) else {
+    let Some((_, push)) = crate::refs::push_ref(repo) else {
         return Ok(Vec::new());
     };
-    let Some(head_id) = crate::refs::head_commit_id(&repo)? else {
+    let Some(head_id) = crate::refs::head_commit_id(repo)? else {
         return Ok(Vec::new());
     };
-    commits_excluding(&repo, head_id, Some(push))
+    commits_excluding(repo, head_id, Some(push))
 }
 
 /// Magit's `Unpulled from <push-remote>`: `..@{push}`.
 pub fn unpulled_from_push_remote(repository: &crate::Repository) -> Result<Vec<Commit>, GitError> {
     let repo = repository.gix();
-    let Some((_, push)) = crate::refs::push_ref(&repo) else {
+    let Some((_, push)) = crate::refs::push_ref(repo) else {
         return Ok(Vec::new());
     };
-    let Some(head_id) = crate::refs::head_commit_id(&repo)? else {
+    let Some(head_id) = crate::refs::head_commit_id(repo)? else {
         return Ok(Vec::new());
     };
-    commits_excluding(&repo, push, Some(head_id))
+    commits_excluding(repo, push, Some(head_id))
 }
 
 /// gix's tree-to-tree diff emits a change for a whole added/deleted/renamed
@@ -314,7 +314,7 @@ pub fn commit_diff(
         None => repo.empty_tree(),
     };
 
-    tree_diff(args, &repo, &parent_tree, &commit_tree)
+    tree_diff(args, repo, &parent_tree, &commit_tree)
 }
 
 /// What changed between two trees, as `FileEntry`s. Shared by
@@ -352,7 +352,7 @@ pub fn diff_range(
         repo.find_commit(id).map_err(wrap)?.tree().map_err(wrap)
     };
     let (from_tree, to_tree) = (tree(from)?, tree(to)?);
-    tree_diff(args, &repo, &from_tree, &to_tree)
+    tree_diff(args, repo, &from_tree, &to_tree)
 }
 
 /// The heads being merged and the commits they bring, or `None` when no
@@ -376,9 +376,9 @@ pub fn merge_state(
     };
 
     let repo = repository.gix();
-    let decorations = crate::refs::decorations(&repo);
+    let decorations = crate::refs::decorations(repo);
     let head_id = repo.head_id().map_err(wrap)?.detach();
-    let ours = crate::refs::reachable_ids(&repo, head_id)?;
+    let ours = crate::refs::reachable_ids(repo, head_id)?;
 
     let mut heads = Vec::new();
     let mut commits = Vec::new();
@@ -400,7 +400,7 @@ pub fn merge_state(
             if ours.contains(&info.id) {
                 continue;
             }
-            commits.push(to_commit(&repo, info, &decorations)?);
+            commits.push(to_commit(repo, info, &decorations)?);
         }
     }
     Ok(Some(wagit_domain::types::MergeState { heads, commits }))

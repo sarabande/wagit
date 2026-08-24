@@ -13,7 +13,7 @@ impl RemoteOps for Repository {
     /// remote if there is exactly one, else the primary one - magit prefers
     /// `origin` there, and falls back to whichever comes first.
     fn current_remote(&self) -> Option<String> {
-        if let Some(remote) = crate::refs::upstream_remote_name(&self.gix()) {
+        if let Some(remote) = crate::refs::upstream_remote_name(self.gix()) {
             return Some(remote);
         }
         let remotes = crate::commands::list_remotes(self.workdir()).ok()?;

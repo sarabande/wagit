@@ -1065,7 +1065,7 @@ pub(crate) fn grouped_view_lines(
         // `grid` lays out borrowed titles; `GroupedView` owns them, since a
         // group label can be built per-open from the transient's subject.
         let headings: Vec<String> = groups.iter().map(|(g, _)| suppress_heading(g)).collect();
-        let columns: Vec<(&str, Vec<(&str, &str, bool)>)> = groups
+        let columns: Vec<crate::grid::BorrowedGroup<'_>> = groups
             .iter()
             .zip(&headings)
             .map(|((_, rows), h)| {

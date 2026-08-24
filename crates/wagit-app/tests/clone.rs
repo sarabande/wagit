@@ -83,7 +83,6 @@ fn the_clone_popup_lists_magits_rows_and_switches() {
         groups
             .into_iter()
             .flat_map(|(_, rows)| rows)
-            .map(|(key, label, enabled)| (key, label, enabled))
             .collect::<Vec<_>>(),
         vec![
             ("C", "regular".to_string(), true),
@@ -323,9 +322,8 @@ fn the_row_and_the_switches_both_reach_the_argv() {
     assert!(ran.contains("--single-branch"), "{ran}");
     assert!(ran.contains("--origin=upstream"), "{ran}");
     assert!(ran.contains(" -- "), "the repository is separated: {ran}");
-    assert_eq!(
+    assert!(
         ran.find("--depth=1") < ran.find("--single-branch"),
-        true,
         "the row's own argument comes first, as magit conses it on: {ran}"
     );
 }

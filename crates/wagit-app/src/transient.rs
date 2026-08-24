@@ -330,6 +330,13 @@ pub enum Command<Env: ?Sized + 'static, Ctx, E> {
 /// `NeedsSelection`'s filtered picker - and it takes the answers given so
 /// far, so a later step can offer candidates the earlier one chose among
 /// (the remotes for a tag, the refs for a branch).
+/// Candidates for a picker step, computed from the answers given so far -
+/// which is what lets a later step narrow to what an earlier one chose.
+// No `?Sized` bound: a type alias does not enforce its bounds (rustc warns
+// if you write one), and the alias is transparent, so `ItemsFn<dyn GitService>`
+// expands to the unsized form regardless.
+pub type ItemsFn<Env> = fn(&Env, &[String]) -> Vec<String>;
+
 pub struct Step<Env: ?Sized> {
     pub prompt: &'static str,
     /// Replaces `prompt` once earlier steps are answered.
@@ -356,7 +363,7 @@ pub struct Step<Env: ?Sized> {
     /// spells them (`[u]rl or name`), so this is only the set that is
     /// accepted. The answer recorded is the character itself.
     pub choices: Option<&'static [char]>,
-    pub items: Option<fn(&Env, &[String]) -> Vec<String>>,
+    pub items: Option<ItemsFn<Env>>,
     /// Text the editor opens with, computed from the answers so far.
     ///
     /// Magit's worktree rows need this: the directory to create a worktree
@@ -1227,8 +1234,8 @@ impl<Env: ?Sized + 'static, Ctx: Clone + Send + 'static, E: 'static> Transient<E
     /// Create/Edit HEAD/Edit/Edit-and-rebase columns), so no separate
     /// ordering table is needed. The trailing `bool` is each row's
     /// `enabled` flag, for the renderer to dim disabled-but-visible rows.
-    pub fn grouped_actions(&self) -> Vec<(String, Vec<(&'static str, String, bool)>)> {
-        let mut groups: Vec<(String, Vec<(&'static str, String, bool)>)> = Vec::new();
+    pub fn grouped_actions(&self) -> Vec<wagit_view::ActionGroup> {
+        let mut groups: Vec<wagit_view::ActionGroup> = Vec::new();
         for action in self.actions.iter().filter(|a| (a.available)(&self.ctx)) {
             let enabled = (action.enabled)(&self.ctx);
             let label = self.substitute(action.group);

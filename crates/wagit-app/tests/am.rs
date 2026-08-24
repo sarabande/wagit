@@ -113,10 +113,7 @@ fn the_am_popup_opens_with_three_way_already_on() {
         ]
     );
     assert_eq!(
-        rows(&app)
-            .into_iter()
-            .map(|(group, key)| (group, key))
-            .collect::<Vec<_>>(),
+        rows(&app).into_iter().collect::<Vec<_>>(),
         vec![
             ("Apply".to_string(), "m"),
             ("Apply".to_string(), "w"),

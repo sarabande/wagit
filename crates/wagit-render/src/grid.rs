@@ -17,6 +17,13 @@ pub enum CellKind {
 /// `kind` (bold/colored title, plain, or dimmed).
 pub type GridRow = Vec<(String, CellKind)>;
 
+/// The borrowed twin of `wagit_view::ActionGroup`: the same shape, with
+/// the heading and labels borrowed rather than owned. The renderer never
+/// needs to own them - it lays out text it was handed and drops it at the
+/// end of the frame.
+pub(crate) type BorrowedRow<'a> = (&'a str, &'a str, bool);
+pub(crate) type BorrowedGroup<'a> = (&'a str, Vec<BorrowedRow<'a>>);
+
 /// Lays `groups` out side by side, one column per group, each column's
 /// width set to its own widest cell (title or `key  help` row) plus 2
 /// spaces of padding. Falls back to stacking groups vertically (title row,
@@ -28,7 +35,7 @@ pub type GridRow = Vec<(String, CellKind)>;
 /// commands" heading over three columns, rather than one 37-row column
 /// that swallows the buffer above it.
 pub fn layout_groups(
-    groups: &[(&str, Vec<(&str, &str, bool)>)],
+    groups: &[BorrowedGroup<'_>],
     max_width: usize,
     max_height: usize,
 ) -> Vec<GridRow> {

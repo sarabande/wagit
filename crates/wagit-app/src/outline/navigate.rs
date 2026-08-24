@@ -170,7 +170,7 @@ impl Outline {
             // same relationship a hunk has to its file.
             Node::Cherry { .. } => self
                 .enclosing_ref(index)
-                .map(|id| SiblingScope::RefCherries(id)),
+                .map(SiblingScope::RefCherries),
             Node::Stash { .. } => Some(SiblingScope::Section(SectionKind::Stashes)),
             // The diffstat's lines are siblings of each other, under the
             // one section that holds them.
@@ -291,9 +291,8 @@ impl Outline {
     /// Magit's "No parent section" being a no-op here rather than an
     /// error dialog.
     fn parent_index(&self, index: usize) -> Option<usize> {
-        let nearest = |from: usize, pred: &dyn Fn(&Node) -> bool| {
-            self.nodes[..=from].iter().rposition(|n| pred(n))
-        };
+        let nearest =
+            |from: usize, pred: &dyn Fn(&Node) -> bool| self.nodes[..=from].iter().rposition(pred);
         match &self.nodes[index] {
             Node::Hunk { path, .. } => nearest(
                 index,

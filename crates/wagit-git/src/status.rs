@@ -23,7 +23,9 @@ type WorktreeEntryStatus =
 
 use crate::wrap;
 use wagit_domain::GitError;
-use wagit_domain::types::{Branch, ChangeKind, ConflictReason, DiffArgs, EntryMode, FileEntry};
+use wagit_domain::types::{
+    Branch, ChangeKind, ConflictReason, DiffArgs, EntryMode, FileEntry, StatusRead,
+};
 
 fn conflict_reason(conflict: gix::status::plumbing::index_as_worktree::Conflict) -> ConflictReason {
     use gix::status::plumbing::index_as_worktree::Conflict::*;
@@ -445,7 +447,7 @@ pub fn diff_worktree(
                 .and_then(|tree| tree.lookup_entry_by_path(&path).ok().flatten());
             let head_mode = head_entry.as_ref().map(|entry| tree_mode(entry.mode()));
             let old = head_entry
-                .map(|entry| crate::refs::blob_text(&repo, entry.object_id()))
+                .map(|entry| crate::refs::blob_text(repo, entry.object_id()))
                 .transpose()?;
             let worktree_path = repo_path.join(&path);
             let new = worktree_path
@@ -488,9 +490,7 @@ pub fn diff_worktree(
 /// The status sections and a diff buffer keep *separate* argument sets in
 /// magit, so this deliberately does not consult a diff buffer's - see
 /// [`status_with`], which the `RET`-on-a-header reads go through.
-pub fn status(
-    repository: &crate::Repository,
-) -> Result<(Branch, Vec<FileEntry>, Vec<FileEntry>, Vec<FileEntry>), GitError> {
+pub fn status(repository: &crate::Repository) -> Result<StatusRead, GitError> {
     status_with(repository, &DiffArgs::default())
 }
 
@@ -546,14 +546,11 @@ fn explain_if_sparse(repository: &crate::Repository, err: GitError) -> GitError 
 pub fn status_with(
     repository: &crate::Repository,
     args: &DiffArgs,
-) -> Result<(Branch, Vec<FileEntry>, Vec<FileEntry>, Vec<FileEntry>), GitError> {
+) -> Result<StatusRead, GitError> {
     collect_status(repository, args).map_err(|err| explain_if_sparse(repository, err))
 }
 
-fn collect_status(
-    repository: &crate::Repository,
-    args: &DiffArgs,
-) -> Result<(Branch, Vec<FileEntry>, Vec<FileEntry>, Vec<FileEntry>), GitError> {
+fn collect_status(repository: &crate::Repository, args: &DiffArgs) -> Result<StatusRead, GitError> {
     let repo = repository.gix();
     let repo_path = repository.workdir();
     let branch = branch(repo, repo_path)?;

@@ -8,9 +8,17 @@ members = ["crates/wagit-git", "crates/wagit", "crates/wagit-domain", "crates/wa
 #
 #   wagit-domain
 #   wagit-view
+#   wagit-git
 #   wagit-app
-#   wagit-render, wagit-git
+#   wagit-render
 #   wagit
+#
+# Dev-dependencies count, which is what an earlier version of this list got
+# wrong: it put wagit-app before wagit-git, but wagit-app dev-depends on
+# wagit-git and wagit-render dev-depends on both git and app. A dev
+# dependency carrying a `version` stays in the published manifest and has to
+# resolve, so the wrong order fails partway through - and a crate that is
+# already up can only be yanked, never taken back.
 #
 # Until then `cargo package -p wagit-view` and anything after it fails
 # with "no matching package named wagit-domain" - the index telling the

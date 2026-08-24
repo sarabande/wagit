@@ -2,8 +2,8 @@
 //! through a bare prompt rather than the `X` popup. It is the same
 //! command `X m` runs; only the entry point differs. The full `--mixed`
 //! contract (HEAD/index move, worktree untouched) is already pinned by
-//! `wagit-git/tests/reset_usecases.rs::mixed_moves_head_and_index_and_leaves_the_worktree`
-//! - this file only has to prove `x` reaches that same code, the same
+//! `wagit-git/tests/reset_usecases.rs::mixed_moves_head_and_index_and_leaves_the_worktree` -
+//! this file only has to prove `x` reaches that same code, the same
 //! lightweight bar `popups.rs::resetting_from_the_popup_moves_head` sets
 //! for the `X` popup's own rows.
 

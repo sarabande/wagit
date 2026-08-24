@@ -3913,7 +3913,7 @@ fn the_dispatch_popup_opens_the_popups_it_lists_rather_than_dimming_them() {
         let rows = action_rows(&app);
         assert!(
             rows.iter()
-                .any(|(key, _, enabled)| key.chars().next() == Some(k) && *enabled),
+                .any(|(key, _, enabled)| key.starts_with(k) && *enabled),
             "`{k}` still renders dimmed in the dispatch popup"
         );
 

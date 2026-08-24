@@ -33,7 +33,7 @@ pub fn commit_detail(
         .map(|parent| {
             Ok(Commit {
                 sha: parent.shorten_or_id().to_string(),
-                summary: crate::refs::commit_summary(&repo, parent.detach())?,
+                summary: crate::refs::commit_summary(repo, parent.detach())?,
                 decoration: None,
                 // A `Parent:` line is a header field, not a margined commit
                 // row - magit prints only the hash and subject there.
@@ -44,7 +44,7 @@ pub fn commit_detail(
         .collect::<Result<Vec<_>, GitError>>()?;
 
     let parent_count = parents.len();
-    let refs = crate::refs::decorations(&repo)
+    let refs = crate::refs::decorations(repo)
         .get(&id)
         .cloned()
         .unwrap_or_default();

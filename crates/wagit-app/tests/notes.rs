@@ -131,8 +131,8 @@ fn r_removes_a_note() {
     assert_eq!(note_on(repo.path(), "HEAD"), "");
 }
 
-/// `-r --ref=` puts the note on another ref, and `r` removes from that one
-/// - the switch is shared by edit and remove, which is what its group
+/// `-r --ref=` puts the note on another ref, and `r` removes from that one -
+/// the switch is shared by edit and remove, which is what its group
 /// heading says.
 #[test]
 fn the_ref_switch_selects_which_notes_ref_is_touched() {

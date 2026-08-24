@@ -122,12 +122,16 @@ pub fn keep_at<S: MergeOps + ?Sized>(
 /// Read as conflict reasons they say one thing - the side you picked
 /// deleted the file, or never had it.
 fn side_is_absent(side: Side, reason: ConflictReason) -> bool {
-    match (side, reason) {
-        (Side::Ours, ConflictReason::DeletedByUs | ConflictReason::AddedByThem) => true,
-        (Side::Theirs, ConflictReason::DeletedByThem | ConflictReason::AddedByUs) => true,
-        (Side::Ours | Side::Theirs, ConflictReason::BothDeleted) => true,
-        _ => false,
-    }
+    matches!(
+        (side, reason),
+        (
+            Side::Ours,
+            ConflictReason::DeletedByUs | ConflictReason::AddedByThem
+        ) | (
+            Side::Theirs,
+            ConflictReason::DeletedByThem | ConflictReason::AddedByUs
+        ) | (Side::Ours | Side::Theirs, ConflictReason::BothDeleted)
+    )
 }
 
 /// `k` on a conflicted file: keep one side, or restore the markers.

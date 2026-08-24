@@ -13,6 +13,11 @@
 
 use wagit_domain::types::{ConflictPart, DiffLine, Hunk};
 
+/// `(parent count, the first parent's range, the result's range)` - named
+/// because three anonymous numeric pairs in a row say nothing about which
+/// side each belongs to.
+type CombinedHeader = (usize, (u32, u32), (u32, u32));
+
 /// Splits `@@@ -1,3 -1,3 +1,9 @@@` into the parent count, the first
 /// parent's range, and the result range.
 ///
@@ -20,7 +25,7 @@ use wagit_domain::types::{ConflictPart, DiffLine, Hunk};
 /// column where a combined diff has one per parent, and `Hunk::header`
 /// renders the single-parent form - so the header states a range that is
 /// true of one parent rather than one that is true of none.
-fn parse_header(line: &str) -> Option<(usize, (u32, u32), (u32, u32))> {
+fn parse_header(line: &str) -> Option<CombinedHeader> {
     fn range(text: &str) -> Option<(u32, u32)> {
         let mut parts = text.split(',');
         let start = parts.next()?.parse().ok()?;

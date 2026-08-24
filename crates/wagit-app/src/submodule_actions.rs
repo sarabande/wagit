@@ -220,7 +220,7 @@ pub const REMOVE_STEPS: &[Step<dyn GitService>] = &[Step {
     initial: None,
 }];
 
-fn module<'a>(answers: &'a [String]) -> Option<&'a str> {
+fn module(answers: &[String]) -> Option<&str> {
     answers
         .first()
         .map(String::as_str)

@@ -469,7 +469,6 @@ mod tests {
                 tip: "tag-sha".into(),
                 focus_count: None,
             }],
-            ..RefListing::default()
         };
         assert_eq!(
             pads(&rows(&listing, "HEAD")),

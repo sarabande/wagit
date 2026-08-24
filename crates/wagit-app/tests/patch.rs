@@ -50,7 +50,7 @@ fn switch_value(app: &App, chord: &str) -> Option<Option<String>> {
         Some(ModalView::Transient { switches, .. }) => switches
             .iter()
             .find(|s| s.chord == chord)
-            .map(|s| s.value.clone().or(s.on.then(|| String::new()))),
+            .map(|s| s.value.clone().or(s.on.then(String::new))),
         _ => None,
     }
 }

@@ -74,9 +74,9 @@ fn footer(model: &View) -> &'static str {
         }
         // The process buffer reuses the Log header shape; its own subject
         // ("Process log") is what tells them apart on screen.
-        Header::Log { subject } if subject == "Process log" => {
-            "n/p move  tab fold output  ? help  q back to status"
-        }
+        Header::Log {
+            subject: "Process log",
+        } => "n/p move  tab fold output  ? help  q back to status",
         Header::Log { .. } => {
             "n/p move  M-n/M-p skip siblings  tab expand commit  enter show commit  S-tab toggle all  ? help  g refresh  q back to status"
         }

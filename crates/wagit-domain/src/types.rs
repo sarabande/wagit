@@ -151,6 +151,17 @@ pub enum EntryMode {
     Gitlink,
 }
 
+/// What a status read produces: `(branch, untracked, unstaged, staged)`.
+///
+/// Named because the shape recurs across the port, its implementation and
+/// every caller, and because a bare four-tuple of three identical `Vec`s
+/// gives a reader no way to tell which is which.
+///
+/// A conflicted path appears in **both** `unstaged` and `staged`, as magit
+/// shows it: the worktree still has markers in it and the index still holds
+/// three stages, which are two different facts about one path.
+pub type StatusRead = (Branch, Vec<FileEntry>, Vec<FileEntry>, Vec<FileEntry>);
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileEntry {
     pub path: String,
@@ -553,8 +564,8 @@ pub enum RefKind {
 /// `magit-refs-show-commit-count`: which refs the refs buffer counts
 /// against its focus ref, and so which get something in the focus column.
 ///
-/// Magit ships `Off`, and the reference configuration does not change it
-/// - each count is its
+/// Magit ships `Off`, and the reference configuration does not change it -
+/// each count is its
 /// own `rev-list --count --left-right`, so turning them on is a real cost
 /// per ref. `r` in the `y` popup cycles it, buffer-locally.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -570,11 +581,10 @@ impl RefCounts {
     /// Whether a ref of this kind is counted. Magit's own test, which
     /// singles tags out: `(if (eq type 'tag) (eq … 'all) …)`.
     pub fn covers(self, kind: RefKind) -> bool {
-        match (self, kind) {
-            (RefCounts::Off, _) => false,
-            (RefCounts::Branches, RefKind::Tag) => false,
-            _ => true,
-        }
+        !matches!(
+            (self, kind),
+            (RefCounts::Off, _) | (RefCounts::Branches, RefKind::Tag)
+        )
     }
 }
 

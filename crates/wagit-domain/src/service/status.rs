@@ -1,13 +1,11 @@
-use crate::types::{Branch, Commit, FileEntry, LogArgs, LogEntry};
+use crate::types::{Commit, LogArgs, LogEntry, StatusRead};
 
 /// Status and log reads - what the status buffer's own sections and the log
 /// buffer's own listing are built from.
 pub trait StatusOps {
     /// `(branch, untracked, unstaged, staged)`. A conflicted path appears
     /// in both `unstaged` and `staged`, as magit shows it.
-    fn status(
-        &self,
-    ) -> Result<(Branch, Vec<FileEntry>, Vec<FileEntry>, Vec<FileEntry>), crate::GitError>;
+    fn status(&self) -> Result<StatusRead, crate::GitError>;
     fn recent_commits(&self, limit: usize) -> Result<Vec<Commit>, crate::GitError>;
     /// The log buffer's own read: one entry per *line* of `git log
     /// --graph`, so the lanes and the commit-less fork/join lines come

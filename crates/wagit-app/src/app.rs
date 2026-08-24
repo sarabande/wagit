@@ -1011,7 +1011,7 @@ impl App {
         let Some((query, args)) = self
             .diff
             .as_ref()
-            .map(|diff| (diff.query.clone(), diff.args.clone()))
+            .map(|diff| (diff.query.clone(), diff.args))
         else {
             return Ok(());
         };

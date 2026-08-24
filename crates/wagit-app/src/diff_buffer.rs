@@ -22,6 +22,13 @@ use crate::app::Buffer;
 use crate::outline::{Context, Outline};
 
 /// What a diff buffer is showing.
+// `Revision` is much larger than the other variants, and deliberately not
+// boxed. The lint guards against wasting memory across many instances;
+// there is at most *one* `DiffSubject` alive at a time - `App::diff` is a
+// single `Option`, replaced when a diff opens and dropped when it is
+// buried. Boxing would add an indirection at every construction and match
+// site to save a few hundred bytes that only ever exist once.
+#[allow(clippy::large_enum_variant)]
 pub enum DiffSubject {
     /// A commit in full - magit's revision buffer.
     Revision(CommitDetail),

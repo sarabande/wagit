@@ -7,8 +7,8 @@
 //! business, not a worker's. That is what `Command::Dispatch`/`DispatchSteps`
 //! are for, and why this table has no `Immediate` rows at all.
 //!
-//! The switches are magit's thirteen, in magit's three columns. Three run
-//! - `-U` context lines and the `-w`/`-b` whitespace pair - because those
+//! The switches are magit's thirteen, in magit's three columns. Three run -
+//! `-U` context lines and the `-w`/`-b` whitespace pair - because those
 //! have real equivalents in imara-diff; the rest need machinery wagit has
 //! not got, and `-x` will stay dimmed forever, because no external diff
 //! driver is ever involved (see `-x`'s note below).

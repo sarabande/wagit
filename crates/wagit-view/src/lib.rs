@@ -138,6 +138,17 @@ pub struct View<'a> {
 }
 
 /// A popup, in the three shapes it can take.
+/// One row of a popup: its key, its label, and whether it can actually
+/// run. A row that cannot is still listed - magit lists them, and the
+/// renderer dims them - so the flag travels with the row rather than the
+/// row being dropped.
+pub type ActionRow = (&'static str, String, bool);
+
+/// A popup group: its heading, then its rows. The heading is owned because
+/// it can be built per-open from the transient's subject (`Configure
+/// {remote}`), which is not known until the popup opens.
+pub type ActionGroup = (String, Vec<ActionRow>);
+
 pub enum ModalView<'a> {
     /// A transient's switch rows and action columns.
     Transient {
@@ -150,7 +161,7 @@ pub enum ModalView<'a> {
         /// (`remote.origin.url`), which is only known at open time. The
         /// `bool` is whether the action can actually run; rows that can't
         /// are still listed (matching Magit) for the renderer to dim.
-        groups: Vec<(String, Vec<(&'static str, String, bool)>)>,
+        groups: Vec<ActionGroup>,
     },
     /// A transient's open text-entry or picker sub-step, which replaces the
     /// switch/action display while active.
