@@ -336,6 +336,13 @@ pub(crate) fn tree_diff(
             Ok::<_, GitError>(Action::Continue(()))
         })
         .map_err(wrap)?;
+    // Sorted by path, because git sorts its diff output by path and gix's
+    // tree walk does not - it yields entries in whatever order rewrite
+    // tracking produced them, which changes with `diff.renames`. wagit was
+    // therefore listing a commit's files in an order that depended on the
+    // reader's own git config, and differed from `git show --stat` on a
+    // default one. The status sections already sort for the same reason.
+    entries.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(entries)
 }
 

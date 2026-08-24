@@ -14,6 +14,14 @@ fn a_command_is_recorded_with_its_exit_code_and_output() {
         repo.path(),
         &["remote", "add", "origin", "/nonexistent/x.git"],
     );
+    // Pinned per-repo so the push reaches the remote whatever the ambient
+    // config says: without an upstream, `push.default = simple` refuses
+    // before contacting it and git's complaint is a different one.
+    run(repo.path(), &["config", "branch.main.remote", "origin"]);
+    run(
+        repo.path(),
+        &["config", "branch.main.merge", "refs/heads/main"],
+    );
 
     // Something that fails, with git having plenty to say about it.
     let _ = service.push(&wagit_domain::service::PushOptions {

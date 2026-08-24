@@ -573,6 +573,16 @@ fn a_failed_job_reports_the_failure_rather_than_a_finished_message() {
         repo.path(),
         &["remote", "add", "origin", "/nonexistent/x.git"],
     );
+    // Pinned per-repo so the push reaches the remote whatever the ambient
+    // config says. Without an upstream, `push.default = simple` refuses
+    // before contacting it ("no upstream branch") and the assertion below
+    // sees a different complaint entirely - which is why this passed on a
+    // machine with `push.default = current` and failed in CI.
+    run(repo.path(), &["config", "branch.main.remote", "origin"]);
+    run(
+        repo.path(),
+        &["config", "branch.main.merge", "refs/heads/main"],
+    );
 
     app.handle_key(Key::char('P')); // push popup
     app.handle_key(Key::char('p')); // ...to the configured remote

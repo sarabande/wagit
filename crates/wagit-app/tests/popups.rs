@@ -1497,6 +1497,14 @@ fn the_process_buffer_lists_what_ran_and_q_returns_to_status() {
         repo.path(),
         &["remote", "add", "origin", "/nonexistent/x.git"],
     );
+    // Pinned per-repo so the push reaches the remote whatever the ambient
+    // config says: without an upstream, `push.default = simple` refuses
+    // before contacting it and git's complaint is a different one.
+    run(repo.path(), &["config", "branch.main.remote", "origin"]);
+    run(
+        repo.path(),
+        &["config", "branch.main.merge", "refs/heads/main"],
+    );
     let mut app = new_app(repo.path());
 
     press(&mut app, repo.path(), key('P')); // push popup

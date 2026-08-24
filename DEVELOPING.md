@@ -98,6 +98,18 @@ the file on disk. When the two disagree, the file is right.
 - **`diff.external`.** If your global git config sets one, a `git diff` you
   run by hand to compare against wagit will not produce a unified diff at
   all. Pass `--no-ext-diff`.
+- **Your git config is part of the test environment.** The suite drives
+  real git, so a global setting of yours can make a test pass here and
+  fail on a clean machine. It has happened: `push.default = current` makes
+  a push reach the remote and fail with one message where a default config
+  refuses earlier with another, and `diff.renames = copies` changed the
+  order files came back in. Fixtures pin what they depend on per
+  repository for this reason. To check a change the way CI will see it:
+
+  ```sh
+  printf '[init]\n\tdefaultBranch = main\n[user]\n\tname = CI\n\temail = ci@example.com\n' > /tmp/ci-gitconfig
+  GIT_CONFIG_GLOBAL=/tmp/ci-gitconfig GIT_CONFIG_SYSTEM=/dev/null cargo test --workspace
+  ```
 - **Parity is checked, not recalled.** wagit reproduces Magit's behaviour,
   and where a comment says what Magit does, it was read from the Elisp
   source or dumped from a running Emacs. If you change behaviour to match
