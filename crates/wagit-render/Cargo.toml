@@ -1,0 +1,23 @@
+[package]
+name = "wagit-render"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Draws a wagit view to a ratatui frame."
+categories = ["command-line-utilities", "development-tools"]
+
+[dependencies]
+wagit-domain = { path = "../wagit-domain", version = "0.1.0" }
+wagit-view = { path = "../wagit-view", version = "0.1.0" }
+ratatui = { version = "0.30", features = ["serde"] }
+indexmap = { version = "2", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+toml = "1"
+imara-diff = "0.2"
+
+[dev-dependencies]
+wagit-git = { path = "../wagit-git", version = "0.1.0" }
+tempfile = "3"
+wagit-app = { path = "../wagit-app", version = "0.1.0" }

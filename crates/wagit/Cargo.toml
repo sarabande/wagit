@@ -1,0 +1,24 @@
+[package]
+name = "wagit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "A magit-style TUI for git: one status buffer that folds to hunks, with transients where the cursor is."
+readme = "../../README.md"
+keywords = ["tui", "git", "magit", "terminal", "vcs"]
+categories = ["command-line-utilities", "development-tools"]
+
+[[bin]]
+name = "wagit"
+path = "src/main.rs"
+
+[dependencies]
+wagit-app = { path = "../wagit-app", version = "0.1.0" }
+wagit-domain = { path = "../wagit-domain", version = "0.1.0" }
+wagit-git = { path = "../wagit-git", version = "0.1.0" }
+wagit-render = { path = "../wagit-render", version = "0.1.0" }
+wagit-view = { path = "../wagit-view", version = "0.1.0" }
+ratatui = { version = "0.30", features = ["serde"] }
+crossterm = "0.29"

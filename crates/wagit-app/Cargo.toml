@@ -1,0 +1,20 @@
+[package]
+name = "wagit-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Session state, keymap and the transient engine for wagit."
+categories = ["command-line-utilities", "development-tools"]
+
+[dependencies]
+wagit-domain = { path = "../wagit-domain", version = "0.1.0" }
+wagit-view = { path = "../wagit-view", version = "0.1.0" }
+indexmap = { version = "2", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+toml = "1"
+
+[dev-dependencies]
+wagit-git = { path = "../wagit-git", version = "0.1.0" }
+tempfile = "3"

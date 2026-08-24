@@ -1,0 +1,632 @@
+//! Frame layout: turns a `View` into ratatui widgets each draw. Pure
+//! line/style computation lives in `crate::view`; this just arranges areas
+//! and hands them widgets.
+//!
+//! Takes `&View`, never `&App` - the presenter has no way to reach past the
+//! data it was given, and `wagit-render` doesn't depend on `wagit-app` at all.
+
+use ratatui::Frame;
+use ratatui::layout::{Constraint, Layout};
+use ratatui::style::Style;
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Clear, List, ListItem, ListState, Paragraph};
+
+use wagit_view::{Header, StatusLine, View};
+
+use crate::theme::Theme;
+use crate::view;
+
+/// The status buffer's `Head:`/`Merge:`/`Push:`/`Tag:` lines, or the log
+/// buffer's single heading.
+fn header_lines(model: &View, theme: &Theme) -> Vec<Line<'static>> {
+    match model.header {
+        Header::Status(branch) => view::header_lines(branch, theme),
+        Header::Log { subject } => vec![view::log_header_line(subject, theme)],
+        Header::Revision { refs, sha } => vec![view::revision_header_line(refs, sha, theme)],
+        Header::Cherry {
+            head,
+            head_summary,
+            upstream,
+            upstream_summary,
+        } => view::cherry_header_lines(head, head_summary, upstream, upstream_summary, theme),
+    }
+}
+
+/// How tall the status row may grow for a multi-line message, as a share of
+/// the frame - Emacs' `max-mini-window-height`, which defaults to the same
+/// quarter. A refused push is several lines of git hint, and truncating it
+/// to one would throw away the part that says what to do.
+fn status_height(model: &View, frame_height: u16) -> u16 {
+    let lines = match model.status {
+        StatusLine::Hints | StatusLine::Busy => 1,
+        StatusLine::Message(text) | StatusLine::Error(text) => text.lines().count().max(1) as u16,
+    };
+    lines.clamp(1, (frame_height / 4).max(1))
+}
+
+/// The status row's content: the last command's outcome if there is one,
+/// and otherwise the key hints. Magit has no hint line at all - it has `?` -
+/// but it also has a mode line and `C-h`, neither of which a TUI inherits,
+/// so the row does both jobs rather than costing two rows.
+fn status_lines(model: &View, theme: &Theme, height: u16) -> Vec<Line<'static>> {
+    let (text, style) = match model.status {
+        StatusLine::Hints => (footer(model), Style::default()),
+        // Deliberately unnamed: the loop knows a command is running but not
+        // which one, since the command is chosen inside the dispatch it is
+        // about to make. Naming it would need git to be a value rather than
+        // a call - see the note in `wagit/src/lib.rs`.
+        StatusLine::Busy => ("Working...", Style::default().fg(theme.section_header)),
+        StatusLine::Message(text) => (text, Style::default()),
+        StatusLine::Error(text) => (text, Style::default().fg(theme.status_error)),
+    };
+    text.lines()
+        .take(height as usize)
+        .map(|line| Line::from(Span::styled(line.to_string(), style)))
+        .collect()
+}
+
+/// Magit shows no key hints - it has `?`. wagit keeps a one-line footer,
+/// and it names what the *current* buffer answers to.
+fn footer(model: &View) -> &'static str {
+    match model.header {
+        Header::Status(_) => {
+            "n/p move  M-n/M-p skip siblings  tab toggle  S-tab toggle all  s stage  u unstage  k discard  c commit  z stash  l log  ? help  g refresh  q quit"
+        }
+        // The process buffer reuses the Log header shape; its own subject
+        // ("Process log") is what tells them apart on screen.
+        Header::Log { subject } if subject == "Process log" => {
+            "n/p move  tab fold output  ? help  q back to status"
+        }
+        Header::Log { .. } => {
+            "n/p move  M-n/M-p skip siblings  tab expand commit  enter show commit  S-tab toggle all  ? help  g refresh  q back to status"
+        }
+        Header::Revision { .. } => "n/p move  tab fold file  ? help  q back",
+        Header::Cherry { .. } => "n/p move  enter show commit  ? help  q back",
+    }
+}
+
+/// Draws one frame: header, the status outline (as a list, keeping point
+/// roughly centered in the viewport via `scroll_padding` rather than
+/// letting it ride the top/bottom edge), a static footer, and - if a popup
+/// is open - the modal overlay on top.
+///
+/// `list_state` is owned by the caller (the event loop) and persists
+/// across frames - `App` itself only tracks the selected *index*
+/// (`selected: Option<usize>`, no ratatui dependency), but ratatui's own
+/// `List` widget uses `ListState`'s `offset` field to keep the scroll
+/// window stable between renders; rebuilding a fresh `ListState` each call
+/// would still keep the selection visible (ratatui recomputes a valid
+/// window from `scroll_padding` + selection alone) but can pick a
+/// different window than a persisted one would on jump-style navigation
+/// (skip-siblings, refresh), not just during rapid repeated movement -
+/// threading it through avoids that discontinuity.
+pub fn render(
+    frame: &mut Frame,
+    model: &View,
+    theme: &Theme,
+    list_state: &mut ListState,
+) -> wagit_view::Metrics {
+    let mut metrics = wagit_view::Metrics::default();
+    let header_lines = header_lines(model, theme);
+    // Magit separates the header block from the first section with a blank
+    // line; wagit ran them together. The row is part of the header area
+    // rather than a Spacer node, so it cannot be navigated onto.
+    let header_height = header_lines.len().max(1) as u16 + 1;
+    let status_height = status_height(model, frame.area().height);
+    let [header_area, list_area, footer_area] = Layout::vertical([
+        Constraint::Length(header_height),
+        Constraint::Min(0),
+        Constraint::Length(status_height),
+    ])
+    .areas(frame.area());
+
+    // No "empty header" fallback: a repository with no commits is magit's
+    // own "In the beginning there was darkness", which `header_lines`
+    // returns. wagit used to invent the wording *here* instead - a string
+    // magit never prints, unreachable since the header learned the real
+    // one, and a second answer to a question that should have one.
+    frame.render_widget(Paragraph::new(header_lines), header_area);
+
+    // Magit highlights the section point is in, not the row - so the hunk
+    // is resolved once here and every row inside it draws in the highlight
+    // tier. `List::highlight_style` deliberately goes unused: ratatui
+    // applies it *after* the item's own style
+    // (ratatui-widgets `list/rendering.rs`), which would repaint the one
+    // row where the add/remove wash matters most with a flat `cursor_bg`.
+    let highlighted = crate::row::hunk_at(model.rows, model.selected);
+    let rows = crate::row::build_rows(model.rows, highlighted, model.refine_hunks);
+    let gutter = view::gutter_width(&rows);
+    // One instant for the whole frame, so two rows the same age never
+    // disagree because the clock ticked between them.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or_default();
+    let margin = model.margin.map(|margin| view::MarginSpec {
+        margin,
+        total_width: list_area.width as usize,
+        now,
+    });
+    let lines: Vec<(Line<'static>, Style)> = rows
+        .iter()
+        .enumerate()
+        .map(|(index, row)| {
+            view::row_line(
+                row,
+                theme,
+                gutter,
+                model.selected == Some(index),
+                list_area.width as usize,
+                margin,
+            )
+        })
+        .collect();
+    // A row wider than the viewport - a long diff line, most often - used
+    // to run off the right edge with no way to see its tail. Real Magit
+    // truncates too (`magit-section-mode` sets `truncate-lines t`) and
+    // relies on Emacs' own hscroll-follows-point to reveal it; wagit has no
+    // intra-line point, so the selected row stands in for where point is.
+    let hscroll = view::hscroll_for_selection(&lines, model.selected, list_area.width as usize);
+    let items: Vec<ListItem> = lines
+        .into_iter()
+        .map(|(line, style)| ListItem::new(view::scroll_line(line, hscroll)).style(style))
+        .collect();
+    // `scroll_padding` used to be set to half the list height, forcing the
+    // selection toward dead centre on every frame. Real Doom Emacs doesn't
+    // do that: `scroll-conservatively 10` / `scroll-margin 0` (checked
+    // against `~/.config/emacs/lisp/doom-emacs.el`, not assumed) means the
+    // viewport stays put and scrolls only the minimum needed to keep point
+    // on screen. Forced centring can't be honoured near a buffer's start
+    // or end (there aren't enough rows to pad with), so the selection's
+    // on-screen row would visibly jump there - reported as "the
+    // highlighted line jumps around". No padding is ratatui's own minimal-
+    // scroll default, which matches the shape of Emacs's actual behaviour
+    // far better than centring did.
+    let list = List::new(items);
+    list_state.select(model.selected);
+    frame.render_stateful_widget(list, list_area, list_state);
+
+    frame.render_widget(
+        Paragraph::new(status_lines(model, theme, status_height)),
+        footer_area,
+    );
+
+    if let Some(modal) = &model.modal {
+        let text: Vec<Line> = match crate::modal_view::lines(modal, theme) {
+            Some(lines) => lines,
+            None => {
+                // Budget for the action grid: the frame, less the header,
+                // footer, borders, popup title and switch rows.
+                // Chrome only - title, blank lines, hint, borders. The
+                // switch rows are columned too, so counting one line per
+                // switch (as this used to) under-reported the budget by
+                // fifteen lines on the log popup, which then split its
+                // groups into unlabelled orphan columns.
+                let grid_height = (frame.area().height as usize).saturating_sub(6).max(3);
+                view::grouped_view_lines(modal, theme, frame.area().width as usize, grid_height)
+            }
+        };
+        metrics.modal_content = text.len() as u16;
+        let height = (text.len() as u16 + 2).min(frame.area().height.saturating_sub(2));
+        metrics.modal_height = height.saturating_sub(2);
+        let modal_area = ratatui::layout::Rect {
+            x: frame.area().x,
+            y: frame.area().height.saturating_sub(height),
+            width: frame.area().width,
+            height,
+        };
+        frame.render_widget(Clear, modal_area);
+        frame.render_widget(
+            Paragraph::new(text)
+                .style(Style::default().bg(theme.modal_bg))
+                .block(
+                    ratatui::widgets::Block::default()
+                        .borders(ratatui::widgets::Borders::TOP)
+                        .border_style(Style::default().fg(theme.border)),
+                ),
+            modal_area,
+        );
+
+        // Like magit dropping point into the COMMIT_EDITMSG buffer: put
+        // the terminal cursor in the message field so it's visibly
+        // ready for typing rather than left wherever the outline's
+        // selection last was.
+        if let Some(text) = crate::modal_view::input_text(modal) {
+            let text_row = modal_area.y + 2; // +1 for the top border, +1 for the prompt line above it
+            let cursor_x = modal_area.x + Line::from(text).width() as u16;
+            frame.set_cursor_position((
+                cursor_x.min(modal_area.right().saturating_sub(1)),
+                text_row,
+            ));
+        }
+    }
+
+    metrics.list_height = list_area.height;
+    metrics
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+    use wagit_domain::types::Branch;
+    use wagit_view::node::{LineKind, Node};
+
+    fn branch() -> Branch {
+        Branch {
+            name: "main".into(),
+            unborn: false,
+            upstream: None,
+            ahead: 0,
+            behind: 0,
+            head_summary: Some("initial commit".into()),
+            upstream_summary: None,
+            upstream_rebase: false,
+            push_remote: None,
+            push_summary: None,
+            tag: None,
+        }
+    }
+
+    fn view(header: Header<'_>) -> View<'_> {
+        View {
+            margin: None,
+            header,
+            rows: &[],
+            selected: None,
+            refine_hunks: true,
+            status: StatusLine::Hints,
+            modal: None,
+        }
+    }
+
+    /// The loop draws one frame with this before dispatching, since git runs
+    /// synchronously inside the dispatch and no other frame can appear while
+    /// a command is in flight.
+    #[test]
+    fn a_busy_status_row_says_so_instead_of_showing_hints() {
+        let branch = branch();
+        let theme = crate::theme::default_theme();
+        let mut view = view(Header::Status(&branch));
+        view.status = StatusLine::Busy;
+
+        assert_eq!(
+            status_height(&view, 40),
+            1,
+            "one row, like the hints it replaces"
+        );
+        let lines: Vec<String> = status_lines(&view, &theme, 1)
+            .iter()
+            .map(line_text)
+            .collect();
+        assert_eq!(lines, vec!["Working..."]);
+        assert!(!lines[0].contains("q quit"), "the hints are not showing");
+    }
+
+    /// The log buffer is a peer of the status buffer, not an overlay on it,
+    /// so it heads and footers as itself - including `q`, which buries back
+    /// to status there rather than quitting.
+    #[test]
+    fn each_buffer_heads_and_footers_as_itself() {
+        let branch = branch();
+        let status = view(Header::Status(&branch));
+        let log = view(Header::Log {
+            subject: "Commits in main",
+        });
+
+        let refs = vec!["main".to_string(), "v1.0".to_string()];
+        let status_header: Vec<String> = header_lines(&status, &crate::theme::default_theme())
+            .iter()
+            .map(line_text)
+            .collect();
+        assert_eq!(status_header, vec!["Head:     main initial commit"]);
+
+        let log_header: Vec<String> = header_lines(&log, &crate::theme::default_theme())
+            .iter()
+            .map(line_text)
+            .collect();
+        assert_eq!(log_header, vec!["Commits in main"]);
+
+        // `$` was never bound - the log lives behind `l`.
+        assert!(footer(&status).contains("l log") && !footer(&status).contains('$'));
+        assert!(footer(&status).contains("q quit"));
+        assert!(footer(&log).contains("q back to status"));
+        // `tab` and `enter` are different verbs on a commit, as in magit:
+        // one expands the diff in place, the other opens the commit.
+        assert!(footer(&log).contains("tab expand commit"));
+        assert!(footer(&log).contains("enter show commit"));
+        // Staging is status-buffer work; the log's footer doesn't advertise it.
+        assert!(!footer(&log).contains("s stage"));
+
+        let revision = View {
+            margin: None,
+            header: Header::Revision {
+                refs: &refs,
+                sha: "c95afa7312edce2c840c8f79193ee6752e6ccb6a",
+            },
+            rows: &[],
+            selected: None,
+            refine_hunks: true,
+            status: StatusLine::Hints,
+            modal: None,
+        };
+        let revision_header: Vec<String> = header_lines(&revision, &crate::theme::default_theme())
+            .iter()
+            .map(line_text)
+            .collect();
+        assert_eq!(
+            revision_header,
+            vec!["main v1.0 c95afa7312edce2c840c8f79193ee6752e6ccb6a"],
+            "magit heads the revision buffer with its refs and full hash"
+        );
+        assert!(footer(&revision).contains("q back"));
+    }
+
+    fn line_text(line: &Line) -> String {
+        line.spans.iter().map(|s| s.content.as_ref()).collect()
+    }
+
+    /// Idle, the row earns its keep by showing the hints; with something to
+    /// report it shows that instead, so the message costs no extra row.
+    #[test]
+    fn the_status_row_shows_hints_only_when_there_is_nothing_to_report() {
+        let branch = branch();
+        let theme = crate::theme::default_theme();
+
+        let idle = view(Header::Status(&branch));
+        assert_eq!(status_height(&idle, 40), 1);
+        assert!(
+            status_lines(&idle, &theme, 1)[0].spans[0]
+                .content
+                .contains("q quit")
+        );
+
+        let mut said = view(Header::Status(&branch));
+        said.status = StatusLine::Message("Fetch finished.");
+        let lines: Vec<String> = status_lines(&said, &theme, 1)
+            .iter()
+            .map(line_text)
+            .collect();
+        assert_eq!(lines, vec!["Fetch finished."]);
+        assert_eq!(
+            status_height(&said, 40),
+            1,
+            "a one-line message still costs one row"
+        );
+    }
+
+    /// A refused push is several lines of git hint, and the part that says
+    /// what to do is not the first one - so the row grows rather than
+    /// truncating, exactly as Emacs' echo area does.
+    #[test]
+    fn a_multi_line_error_grows_the_row_up_to_a_quarter_of_the_frame() {
+        let branch = branch();
+        let theme = crate::theme::default_theme();
+        let mut view = view(Header::Status(&branch));
+        view.status = StatusLine::Error(
+            "! [rejected] main -> main
+hint: updates were rejected
+hint: pull first",
+        );
+
+        assert_eq!(
+            status_height(&view, 40),
+            3,
+            "all three lines fit in a quarter of 40 rows"
+        );
+        let lines: Vec<String> = status_lines(&view, &theme, 3)
+            .iter()
+            .map(line_text)
+            .collect();
+        assert_eq!(lines.len(), 3);
+        assert!(
+            lines[2].contains("pull first"),
+            "the actionable line survives"
+        );
+
+        // On a short terminal it is capped rather than eating the buffer.
+        assert_eq!(status_height(&view, 8), 2);
+        assert_eq!(
+            status_height(&view, 2),
+            1,
+            "never zero, however short the frame"
+        );
+    }
+
+    #[test]
+    fn an_error_is_coloured_and_a_plain_message_is_not() {
+        let branch = branch();
+        let theme = crate::theme::default_theme();
+
+        let mut failed = view(Header::Status(&branch));
+        failed.status = StatusLine::Error("git command failed: nothing to commit");
+        assert_eq!(
+            status_lines(&failed, &theme, 1)[0].spans[0].style.fg,
+            Some(theme.status_error)
+        );
+
+        let mut fine = view(Header::Status(&branch));
+        fine.status = StatusLine::Message("Fetch finished.");
+        assert_eq!(status_lines(&fine, &theme, 1)[0].spans[0].style.fg, None);
+    }
+
+    /// A far jump into a long buffer scrolls the minimum needed to bring
+    /// the selection into view - the landed-on row ends up at the bottom
+    /// edge of the list, not forced toward the middle. Real Doom Emacs
+    /// doesn't recentre on ordinary movement either (`scroll-conservatively
+    /// 10` / `scroll-margin 0`, checked against
+    /// `~/.config/emacs/lisp/doom-emacs.el`) - reported as "the highlighted
+    /// line jumps around" when wagit forced centring instead. This would
+    /// fail under a `scroll_padding` set to anything close to half the
+    /// list's height, which is what the previous code did.
+    #[test]
+    fn a_far_jump_lands_the_selection_at_the_bottom_edge_not_centred() {
+        let rows: Vec<Node> = (0..100)
+            .map(|i| Node::GraphLine {
+                graph: format!("{i}"),
+            })
+            .collect();
+        let branch = branch();
+        let view = View {
+            margin: None,
+            header: Header::Status(&branch),
+            rows: &rows,
+            selected: Some(50),
+            refine_hunks: true,
+            status: StatusLine::Hints,
+            modal: None,
+        };
+        let theme = crate::theme::default_theme();
+        let mut list_state = ListState::default();
+        let backend = TestBackend::new(40, 20);
+        let mut terminal = Terminal::new(backend).unwrap();
+
+        terminal
+            .draw(|frame| {
+                render(frame, &view, &theme, &mut list_state);
+            })
+            .unwrap();
+
+        // header_height 2 (one status line + the blank separator) + status
+        // height 1 leaves a 17-row list area; row 50 landing at its bottom
+        // edge means offset 34 (rows 34..=50 visible). Centring would have
+        // put it mid-window instead (offset ~42).
+        assert_eq!(
+            list_state.offset(),
+            34,
+            "minimal scroll should land the selection at the bottom edge"
+        );
+    }
+
+    /// A diff line longer than the terminal is wide currently vanishes past
+    /// the right edge with no way to bring the rest into view - reported as
+    /// "in rev/diff buffer, line don't wrapped so i don't see the last
+    /// chars of lines". `Row::DiffLine` hands its full text to one `Line`
+    /// and `List` clips a `ListItem` to its area's width with no wrap, so
+    /// nothing downstream ever sees the tail. This asserts the user's exact
+    /// symptom - the line's tail is visible *somewhere* in the rendered
+    /// frame - not a specific fix shape (wrap vs. horizontal pan), so it
+    /// stays valid whichever shape is chosen. `selected` is set even though
+    /// it isn't load-bearing for *this* failure (clipping happens to every
+    /// row regardless of selection, confirmed by re-running with
+    /// `selected: None`) - real Magit's own escape hatch is hscroll
+    /// following point, which is inherently about the row point is on, so
+    /// the eventual fix's test will care about it even though this one
+    /// doesn't yet.
+    #[test]
+    fn a_long_diff_lines_tail_is_visible_when_it_is_the_selected_row() {
+        let tail_marker = "TAIL_MARKER_END";
+        let text = format!("{}{tail_marker}", "x".repeat(190));
+        let rows = vec![Node::DiffLine {
+            path: "src/main.rs".into(),
+            hunk_index: 0,
+            kind: LineKind::Context,
+            text,
+            old_lineno: Some(1),
+            new_lineno: Some(1),
+        }];
+        let branch = branch();
+        let view = View {
+            margin: None,
+            header: Header::Status(&branch),
+            rows: &rows,
+            selected: Some(0),
+            refine_hunks: true,
+            status: StatusLine::Hints,
+            modal: None,
+        };
+        let theme = crate::theme::default_theme();
+        let mut list_state = ListState::default();
+        let backend = TestBackend::new(40, 20);
+        let mut terminal = Terminal::new(backend).unwrap();
+
+        terminal
+            .draw(|frame| {
+                render(frame, &view, &theme, &mut list_state);
+            })
+            .unwrap();
+
+        let rendered: String = terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        assert!(
+            rendered.contains(tail_marker),
+            "the selected line's tail never became visible on a 40-column \
+             frame:\n{rendered}"
+        );
+    }
+
+    /// The fix is a horizontal pan keyed off *selection*, not a universal
+    /// wrap - real Magit's own escape hatch (hscroll following point) is
+    /// about where point is, and wagit reads "point is on this line" as
+    /// "this row is selected". A long row's tail must therefore stay
+    /// hidden while a *different* row is selected, and only appear once
+    /// that row becomes the selection - the case the previous test alone
+    /// can't tell apart from "every long row always wraps".
+    #[test]
+    fn a_long_rows_tail_only_appears_once_that_row_is_selected() {
+        let tail_marker = "TAIL_MARKER_END";
+        let rows = vec![
+            Node::DiffLine {
+                path: "src/main.rs".into(),
+                hunk_index: 0,
+                kind: LineKind::Context,
+                text: "short".into(),
+                old_lineno: Some(1),
+                new_lineno: Some(1),
+            },
+            Node::DiffLine {
+                path: "src/main.rs".into(),
+                hunk_index: 0,
+                kind: LineKind::Context,
+                text: format!("{}{tail_marker}", "x".repeat(190)),
+                old_lineno: Some(2),
+                new_lineno: Some(2),
+            },
+        ];
+        let branch = branch();
+        let theme = crate::theme::default_theme();
+
+        let rendered_with = |selected: usize| {
+            let view = View {
+                margin: None,
+                header: Header::Status(&branch),
+                rows: &rows,
+                selected: Some(selected),
+                refine_hunks: true,
+                status: StatusLine::Hints,
+                modal: None,
+            };
+            let mut list_state = ListState::default();
+            let backend = TestBackend::new(40, 20);
+            let mut terminal = Terminal::new(backend).unwrap();
+            terminal
+                .draw(|frame| {
+                    render(frame, &view, &theme, &mut list_state);
+                })
+                .unwrap();
+            terminal
+                .backend()
+                .buffer()
+                .content
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect::<String>()
+        };
+
+        assert!(
+            !rendered_with(0).contains(tail_marker),
+            "the long row's tail leaked into view while a different, short \
+             row was selected - only the selected row should pan"
+        );
+        assert!(
+            rendered_with(1).contains(tail_marker),
+            "the long row's tail stayed hidden even once it was selected"
+        );
+    }
+}

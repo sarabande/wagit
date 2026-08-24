@@ -1,0 +1,24 @@
+[workspace]
+resolver = "3"
+members = ["crates/wagit-git", "crates/wagit", "crates/wagit-domain", "crates/wagit-app", "crates/wagit-render", "crates/wagit-view"]
+
+# Publishing order, which `cargo publish` cannot work out for itself: a
+# crate cannot go up until everything it depends on is already on
+# crates.io.
+#
+#   wagit-domain
+#   wagit-view
+#   wagit-app
+#   wagit-render, wagit-git
+#   wagit
+#
+# Until then `cargo package -p wagit-view` and anything after it fails
+# with "no matching package named wagit-domain" - the index telling the
+# truth, not a misconfiguration.
+
+[workspace.package]
+edition = "2024"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/sarabande/wagit"
+rust-version = "1.85"

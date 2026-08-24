@@ -1,0 +1,28 @@
+use crate::Repository;
+use wagit_domain::GitError;
+use wagit_domain::service::StatusOps;
+use wagit_domain::types::{Branch, Commit, FileEntry, LogArgs, LogEntry};
+
+impl StatusOps for Repository {
+    fn status(&self) -> Result<(Branch, Vec<FileEntry>, Vec<FileEntry>, Vec<FileEntry>), GitError> {
+        crate::status::status(self)
+    }
+    fn recent_commits(&self, limit: usize) -> Result<Vec<Commit>, GitError> {
+        crate::log::recent_commits(self, limit)
+    }
+    fn log_entries(&self, args: &LogArgs) -> Result<Vec<LogEntry>, GitError> {
+        crate::log::entries(self, args)
+    }
+    fn unpushed_commits(&self) -> Result<Vec<Commit>, GitError> {
+        crate::log::unpushed_commits(self)
+    }
+    fn unpulled_commits(&self) -> Result<Vec<Commit>, GitError> {
+        crate::log::unpulled_commits(self)
+    }
+    fn unpushed_to_push_remote(&self) -> Result<Vec<Commit>, GitError> {
+        crate::log::unpushed_to_push_remote(self)
+    }
+    fn unpulled_from_push_remote(&self) -> Result<Vec<Commit>, GitError> {
+        crate::log::unpulled_from_push_remote(self)
+    }
+}

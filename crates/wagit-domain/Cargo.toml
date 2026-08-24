@@ -1,0 +1,17 @@
+[package]
+name = "wagit-domain"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Entities and the GitService port for wagit. No I/O."
+categories = ["command-line-utilities", "development-tools"]
+
+[dependencies]
+thiserror = "2"
+
+# No dev-dependencies: wagit-domain's tests run against a fake `GitService`
+# (tests/fake/mod.rs), so the domain's suite needs no repository, no `git`
+# binary, and - crucially - no dependency on the infrastructure beneath it.
+# Real-git coverage of the same use cases lives in wagit-git/tests.

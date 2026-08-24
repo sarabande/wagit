@@ -1,0 +1,17 @@
+[package]
+name = "wagit-git"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "The git adapter for wagit."
+categories = ["command-line-utilities", "development-tools"]
+
+[dependencies]
+gix = "0.86"
+imara-diff = "0.2"
+wagit-domain = { path = "../wagit-domain", version = "0.1.0" }
+
+[dev-dependencies]
+tempfile = "3"

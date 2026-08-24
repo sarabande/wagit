@@ -1,0 +1,13 @@
+pub mod branch;
+pub mod commit;
+pub mod error;
+pub mod fetch;
+pub mod merge;
+pub mod pull;
+pub mod push;
+pub mod reset;
+pub mod service;
+pub mod stash;
+pub mod types;
+pub use error::GitError;
+pub use types::*;
