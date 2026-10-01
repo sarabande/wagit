@@ -9,14 +9,21 @@ use wagit_domain::GitError;
 pub(super) fn dispatch_patch(app: &mut App, tag: u8) -> Result<(), GitError> {
     use crate::patch_actions::{OPEN_AM, OPEN_APPLY, OPEN_CREATE, SAVE};
     match tag {
-        OPEN_CREATE => app.modal = Some(Modal::patch_create()),
-        OPEN_AM => app.modal = Some(Modal::am(app.service.am_in_progress())),
-        OPEN_APPLY => app.modal = Some(Modal::patch_apply()),
+        OPEN_CREATE => {
+            // `(magit-region-values 'commit t)`, read where the popup is
+            // built rather than inside it: `patch_actions` is deliberately
+            // `App`-agnostic, so the session resolves its scope.
+            let region = app.context().region_commits();
+            app.open_sub_transient(Modal::patch_create(region));
+        }
+        OPEN_AM => app.open_sub_transient(Modal::am(app.service.am_in_progress())),
+        OPEN_APPLY => app.open_sub_transient(Modal::patch_apply()),
         SAVE => {
             app.modal = Some(Modal::prompt(
                 app.service.as_ref(),
                 crate::cherry_actions::PATCH_FILE_STEPS,
                 crate::dispatch_actions::SAVE_PATCH,
+                crate::modal::PromptCtx::None,
             ));
         }
         // Unreachable in practice - `Patch`'s own table has exactly these
@@ -31,7 +38,7 @@ pub(super) fn dispatch_patch(app: &mut App, tag: u8) -> Result<(), GitError> {
 pub(super) fn dispatch_am(app: &mut App, tag: u8) -> Result<(), GitError> {
     // `w a` opens `magit-patch-apply`, a prefix of its own.
     if tag == crate::am_actions::OPEN_APPLY {
-        app.modal = Some(Modal::patch_apply());
+        app.open_sub_transient(Modal::patch_apply());
         return Ok(());
     }
     // Magit refuses to continue over unstaged changes, with its own

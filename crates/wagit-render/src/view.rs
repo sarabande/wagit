@@ -5,11 +5,12 @@
 
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::row::Row;
 use crate::theme::Theme;
 use wagit_view::ModalView;
-use wagit_view::node::{LineKind, RefFocus, RefKind};
+use wagit_view::node::{LineKind, RefFocus, RefKind, SectionKind};
 
 pub(crate) fn header_line(
     label: &str,
@@ -25,8 +26,9 @@ pub(crate) fn header_line(
 }
 
 /// `Head:`/`Merge:`/`Push:`/`Tag:` lines, present only when that ref
-/// exists - matches `status_screen.py`'s `_header_items` exactly,
-/// including the label left-padded to width 10.
+/// exists, each label left-padded to width 10. The `Tag:` line is
+/// sometimes `Tags:` - see `tags_header`, which is `magit-insert-tags-
+/// header` and picks the label from how many tags there are.
 pub(crate) fn header_lines(
     branch: &wagit_domain::types::Branch,
     theme: &Theme,
@@ -71,13 +73,81 @@ pub(crate) fn header_lines(
     if let (Some(push_remote), Some(summary)) = (&branch.push_remote, &branch.push_summary) {
         lines.push(header_line("Push:", push_remote, theme.upstream, summary));
     }
-    if let Some(tag) = &branch.tag {
-        lines.push(Line::from(vec![
-            Span::raw(format!("{:<10}", "Tag:")),
-            Span::styled(tag.clone(), Style::default().fg(theme.tag)),
-        ]));
+    if let Some(line) = tags_header(branch, theme) {
+        lines.push(line);
     }
     lines
+}
+
+/// `magit-insert-tags-header` (magit-status.el:681) - the closest tag
+/// behind `HEAD`, the closest one ahead, or both.
+///
+/// ```elisp
+/// (insert (format "%-10s" (if both-tags "Tags: " "Tag: ")))
+/// (when this-tag  (insert-count this-tag this-cnt 'magit-branch-local))
+/// (when both-tags (insert ", "))
+/// (when next-tag  (insert-count next-tag next-cnt 'magit-tag))
+/// ```
+///
+/// Three things here were dumped from a real Doom status buffer rather
+/// than reasoned about. **The label changes with the count of tags**, not
+/// with which one is present: `Tags:` only when both are. **A zero
+/// distance prints no count at all** - magit's `(and (> count 0) ...)` -
+/// so standing on the tag reads `Tag:      v1`. And **the whole line is
+/// omitted** when neither exists, which is the header's general rule.
+///
+/// The two counts wear *different* faces, which is easy to miss in the
+/// `cl-flet`: the current tag's count is `magit-branch-local`
+/// ([`Theme::head_branch`], not [`Theme::branch_current`]) and the next
+/// tag's is `magit-tag`, the same face as both names.
+fn tags_header(branch: &wagit_domain::types::Branch, theme: &Theme) -> Option<Line<'static>> {
+    let (this, next) = (branch.tag.as_ref(), branch.next_tag.as_ref());
+    if this.is_none() && next.is_none() {
+        return None;
+    }
+    let label = if this.is_some() && next.is_some() {
+        "Tags:"
+    } else {
+        "Tag:"
+    };
+    let mut spans = vec![Span::raw(format!("{label:<10}"))];
+    if let Some(tag) = this {
+        push_tag_count(&mut spans, tag, theme.tag, theme.head_branch);
+    }
+    if this.is_some() && next.is_some() {
+        spans.push(Span::raw(", "));
+    }
+    if let Some(tag) = next {
+        push_tag_count(&mut spans, tag, theme.tag, theme.tag);
+    }
+    Some(Line::from(spans))
+}
+
+/// magit's `insert-count`: the tag's name, then its count in parentheses
+/// and only when non-zero.
+///
+/// The two colours are separate parameters because the caller's two uses
+/// disagree on the second one - `magit-branch-local` for the current
+/// tag's count, `magit-tag` for the next tag's - while the name is
+/// `magit-tag` in both.
+fn push_tag_count(
+    spans: &mut Vec<Span<'static>>,
+    tag: &wagit_domain::types::TagDistance,
+    name_colour: ratatui::style::Color,
+    count_colour: ratatui::style::Color,
+) {
+    spans.push(Span::styled(
+        tag.tag.clone(),
+        Style::default().fg(name_colour),
+    ));
+    if tag.commits_since > 0 {
+        spans.push(Span::raw(" ("));
+        spans.push(Span::styled(
+            tag.commits_since.to_string(),
+            Style::default().fg(count_colour),
+        ));
+        spans.push(Span::raw(")"));
+    }
 }
 
 /// The log buffer's heading, e.g. `Commits in main`, in the section-header
@@ -97,15 +167,16 @@ pub(crate) fn header_lines(
 /// entirely, so a summary can never run into it. A TUI has one grid, so
 /// the equivalent is to reserve those columns and pad - or truncate - the
 /// text into what is left.
-fn append_margin(
-    spans: &mut Vec<Span<'static>>,
-    margin: Option<MarginSpec>,
-    author: &str,
-    date: i64,
-    theme: &Theme,
-) {
-    let Some(spec) = margin else { return };
-    let used: usize = spans.iter().map(|s| s.content.chars().count()).sum();
+/// Reserves the margin's columns against the row's text so far - the
+/// truncate-or-pad half every margin row needs regardless of whether it
+/// then draws real text into the reservation.
+///
+/// Display columns, not characters - a commit summary is real
+/// user-authored text and can hold CJK or emoji, and a char count
+/// undercounts those, letting the truncate-or-pad decision below think
+/// there's more room left than the row actually has on screen.
+fn reserve_margin(spans: &mut Vec<Span<'static>>, spec: MarginSpec) {
+    let used: usize = spans.iter().map(|s| s.content.width()).sum();
     let text_width = spec
         .total_width
         .saturating_sub(crate::margin::width(spec.margin));
@@ -114,10 +185,55 @@ fn append_margin(
     } else {
         spans.push(Span::raw(" ".repeat(text_width - used)));
     }
-    spans.push(Span::styled(
-        crate::margin::render(spec.margin, author, date, spec.now),
-        Style::default().fg(theme.disabled),
-    ));
+}
+
+fn append_margin(
+    spans: &mut Vec<Span<'static>>,
+    margin: Option<MarginSpec>,
+    author: &str,
+    date: i64,
+    shortstat: Option<Option<wagit_domain::types::ShortStat>>,
+    theme: &Theme,
+) {
+    let Some(spec) = margin else { return };
+    reserve_margin(spans, spec);
+    // The margin is several spans only under the shortstat style, whose
+    // two counts magit faces with `magit-diffstat-added`/`-removed` - the
+    // same pair a diffstat row's `+`/`-` marks already take here. Every
+    // other style comes back as a single `Plain` run, which is what it
+    // has always been.
+    for segment in crate::margin::render(
+        spec.margin,
+        author,
+        date,
+        spec.now,
+        spec.utc_offset_seconds,
+        shortstat,
+    ) {
+        let colour = match segment.face {
+            crate::margin::Face::Plain => theme.disabled,
+            crate::margin::Face::Added => theme.diffstat_add,
+            crate::margin::Face::Removed => theme.diffstat_del,
+        };
+        spans.push(Span::styled(segment.text, Style::default().fg(colour)));
+    }
+}
+
+/// A ref row whose margin has not been read - `commit_margin`'s own
+/// failure case, or (in practice, always) the margin being off, in which
+/// case `margin` is `None` here too and nothing is reserved at all. Real
+/// Magit's own fallback is a bare `(magit-make-margin-overlay)` - a
+/// single space, which the window margin already pads out to full width
+/// on its own - so the columns are reserved and left blank rather than
+/// showing stale or invented text (#167).
+fn append_blank_margin(spans: &mut Vec<Span<'static>>, margin: Option<MarginSpec>) {
+    let Some(spec) = margin else { return };
+    reserve_margin(spans, spec);
+    // The window margin itself is always `margin::width` columns wide in
+    // Emacs, filled with the overlay's own string padded by the display
+    // engine - here that means the row's total width must still reach
+    // `total_width` even though nothing is drawn into it.
+    spans.push(Span::raw(" ".repeat(crate::margin::width(spec.margin))));
 }
 
 pub(crate) fn cherry_header_lines(
@@ -452,11 +568,20 @@ fn gutter_indent(gutter: usize) -> usize {
 /// A hunk header and the wash to hand its row: dark text on a band, which
 /// is the one background magit keeps at full strength in a diff. The
 /// undiluted accent colour marks the hunk point is in.
+/// **The fold marker sits in the gutter's leading columns, not ahead of
+/// the row.** A hunk heading lines up with its own diff lines through that
+/// gutter, so prefixing it the way a file row is prefixed would push the
+/// `@@` out of alignment with the body it heads. The left of the gutter is
+/// also where the indicator would be in Emacs - `v`/`>` are magit's *left
+/// fringe* bitmaps - so this is the closer analogue as well as the tidier
+/// one. A gutter too narrow to hold it draws none rather than shifting the
+/// row.
 fn hunk_header_line(
     header: &str,
     highlighted: bool,
     is_cursor: bool,
     gutter: usize,
+    expanded: bool,
     theme: &Theme,
 ) -> (Line<'static>, Style) {
     let bg = if highlighted {
@@ -468,12 +593,87 @@ fn hunk_header_line(
     if highlighted {
         style = style.add_modifier(Modifier::BOLD);
     }
-    let indent = " ".repeat(gutter_indent(gutter) - 1);
+    let width = gutter_indent(gutter) - 1;
+    let indent = if width >= 2 {
+        format!(
+            "{}{}",
+            if expanded { "v " } else { "> " },
+            " ".repeat(width - 2)
+        )
+    } else {
+        " ".repeat(width)
+    };
     let line = Line::from(Span::styled(
         format!("{}{indent}{header}", cursor_cell(is_cursor)),
         style,
     ));
     (line, Style::default().bg(bg))
+}
+
+/// The hash's colour, which is the *only* thing `=S` changes -
+/// `magit-log-wash-rev` pcases git's `%G?` verdict onto a
+/// `magit-signature-*` face and paints the hash with it, and does nothing
+/// else with the answer.
+///
+/// `N` (git saying there is no signature) and a log read without `=S` both
+/// land on `magit-hash`. magit's own pcase folds them together too, its
+/// `?N` and `_` arms both being `magit-hash` - which is right for the
+/// colour and is why the *type* keeps them apart.
+fn signature_colour(
+    signature: Option<wagit_domain::types::SignatureStatus>,
+    theme: &crate::theme::Theme,
+) -> Color {
+    use wagit_domain::types::SignatureStatus as S;
+    match signature {
+        None | Some(S::None) => theme.commit_sha,
+        Some(S::Good) => theme.signature_good,
+        Some(S::Bad) => theme.signature_bad,
+        Some(S::Untrusted) => theme.signature_untrusted,
+        Some(S::Expired) => theme.signature_expired,
+        Some(S::ExpiredKey) => theme.signature_expired_key,
+        Some(S::Revoked) => theme.signature_revoked,
+        Some(S::Error) => theme.signature_error,
+    }
+}
+
+/// The graph's spans: one per run sharing a colour.
+///
+/// Uncoloured art is a single span in `theme.log_graph`, which is what
+/// every graph was before `-c` went live and what Doom's own
+/// `magit-log-graph` face paints. With `--color` on, git's lane colours
+/// are emitted as the **terminal's** ANSI colours rather than mapped into
+/// the theme - which is what magit does too: `ansi-color` resolves them
+/// against the terminal palette, so a lane is the user's red, not a red
+/// wagit picked.
+fn graph_spans<'a>(
+    graph: &wagit_domain::types::GraphArt,
+    theme: &crate::theme::Theme,
+) -> Vec<Span<'a>> {
+    graph
+        .runs()
+        .into_iter()
+        .map(|(text, colour)| match colour {
+            None => Span::styled(text, Style::default().fg(theme.log_graph)),
+            Some(colour) => {
+                let base = match colour.ansi {
+                    31 => Color::Red,
+                    32 => Color::Green,
+                    33 => Color::Yellow,
+                    34 => Color::Blue,
+                    35 => Color::Magenta,
+                    _ => Color::Cyan,
+                };
+                let style = Style::default().fg(base);
+                Span::styled(
+                    text,
+                    match colour.bold {
+                        true => style.add_modifier(Modifier::BOLD),
+                        false => style,
+                    },
+                )
+            }
+        })
+        .collect()
 }
 
 fn cursor_style(is_cursor: bool, theme: &Theme) -> Style {
@@ -508,32 +708,72 @@ pub(crate) fn row_line(
 ) -> (Line<'static>, Style) {
     match row {
         Row::SectionHeader {
-            title, expanded, ..
+            title,
+            kind,
+            expanded,
         } => {
             let marker = if *expanded { "v" } else { ">" };
-            let line = Line::from(Span::styled(
-                format!("{marker} {title}"),
-                Style::default()
+            // Every other section header uses the same bold
+            // `section_header` colour regardless of `kind` - a
+            // `(signature)` heading is the one exception, since real
+            // Magit's `magit-diff-wash-signature` gives it `magit-
+            // signature-good` for a verified signature and `(italic
+            // bold)` for anything else (`Can't check signature`, or a
+            // message neither of its two patterns recognised). `good` is
+            // `wagit_git::signature::parse`'s own text match, carried on
+            // the row rather than re-run here against `title` - a second
+            // copy of that match belongs to exactly the bug class this
+            // codebase keeps a name for (see `SignatureBlock::good`'s doc
+            // comment).
+            let style = match kind {
+                SectionKind::Signature { good: true } => Style::default().fg(theme.signature_good),
+                SectionKind::Signature { good: false } => {
+                    Style::default().add_modifier(Modifier::ITALIC | Modifier::BOLD)
+                }
+                _ => Style::default()
                     .fg(theme.section_header)
                     .add_modifier(Modifier::BOLD),
-            ));
+            };
+            let line = Line::from(Span::styled(format!("{marker} {title}"), style));
             (line, cursor_style(is_cursor, theme))
         }
         Row::File {
             path,
             kind,
             old_path,
+            merge_status,
+            expanded,
         } => {
-            let word = change_kind_word(*kind);
-            let suffix = change_kind_suffix(*kind);
+            // The merge-preview buffer's own words, which magit builds
+            // from merge-tree's status line rather than from a change
+            // kind - `changed` where an ordinary diff says `modified`.
+            let (word, suffix) = match merge_status {
+                Some(status) => (
+                    format!("{:<11}", status.word()),
+                    status
+                        .long()
+                        .map_or(String::new(), |long| format!(" ({long})")),
+                ),
+                None => (
+                    change_kind_word(*kind).to_string(),
+                    change_kind_suffix(*kind).to_string(),
+                ),
+            };
             let target = match old_path {
                 Some(old) => format!("{old} -> {path}"),
                 None => path.clone(),
             };
             // magit-diff-file-heading is bold in the ordinary foreground
             // rather than a colour of its own.
+            // The same `v`/`>` a section heading wears, and nothing at
+            // all for a file with no hunks - see `Row::File::expanded`.
+            let marker = match expanded {
+                Some(true) => "v ",
+                Some(false) => "> ",
+                None => "",
+            };
             let line = Line::from(Span::styled(
-                format!("{word}{target}{suffix}"),
+                format!("{marker}{word}{target}{suffix}"),
                 Style::default()
                     .fg(theme.file_heading)
                     .add_modifier(Modifier::BOLD),
@@ -543,8 +783,9 @@ pub(crate) fn row_line(
         Row::Hunk {
             header,
             highlighted,
+            expanded,
             ..
-        } => hunk_header_line(header, *highlighted, is_cursor, gutter, theme),
+        } => hunk_header_line(header, *highlighted, is_cursor, gutter, *expanded, theme),
         Row::DiffLine {
             kind,
             text,
@@ -574,18 +815,29 @@ pub(crate) fn row_line(
         // magit puts a `magit-make-margin-overlay` on these lines, which
         // draws an empty margin rather than none.
         Row::GraphLine { graph, pad } => {
-            let spans = vec![
-                Span::raw(" ".repeat(*pad)),
-                Span::styled(graph.clone(), Style::default().fg(theme.log_graph)),
-            ];
+            let mut spans = vec![Span::raw(" ".repeat(*pad))];
+            spans.extend(graph_spans(graph, theme));
+            (Line::from(spans), cursor_style(is_cursor, theme))
+        }
+        // `++header`'s text is drawn **unstyled**, which is magit's own
+        // answer rather than a default fallen back on: a face probe over a
+        // real `++header` log buffer reports no `font-lock-face` on any
+        // character of these lines, unlike the heading above them, where
+        // the hash and the refnames both carry one.
+        Row::HeaderLine { graph, text, pad } => {
+            let mut spans = vec![Span::raw(" ".repeat(*pad))];
+            spans.extend(graph_spans(graph, theme));
+            spans.push(Span::raw(text.clone()));
             (Line::from(spans), cursor_style(is_cursor, theme))
         }
         Row::Commit {
             sha,
+            signature,
             summary,
             decoration,
             author,
             date,
+            shortstat,
             graph,
         } => {
             // Magit's own order, from `magit-log-wash-rev`: hash, a space,
@@ -594,17 +846,17 @@ pub(crate) fn row_line(
             // off, which it is here - git's raw output has the graph first
             // and magit swaps them.
             let mut spans = vec![
-                Span::styled(sha.clone(), Style::default().fg(theme.commit_sha)),
+                Span::styled(
+                    sha.clone(),
+                    Style::default().fg(signature_colour(*signature, theme)),
+                ),
                 Span::raw(" "),
             ];
             if !graph.is_empty() {
                 // Verbatim, trailing spaces included: git reserves `2n-1`
                 // columns for n lanes, so this is deliberately ragged and
                 // padding it to a common width would be the bug.
-                spans.push(Span::styled(
-                    graph.clone(),
-                    Style::default().fg(theme.log_graph),
-                ));
+                spans.extend(graph_spans(graph, theme));
             }
             if let Some(decoration) = decoration {
                 spans.push(Span::styled(
@@ -619,7 +871,7 @@ pub(crate) fn row_line(
             // it. A TUI has one grid, so the equivalent is to reserve the
             // margin's columns at the right edge and pad (or truncate) the
             // text into what's left.
-            append_margin(&mut spans, margin, author, *date, theme);
+            append_margin(&mut spans, margin, author, *date, *shortstat, theme);
             (Line::from(spans), cursor_style(is_cursor, theme))
         }
         // `path…  |  N ++++----`, which is what `git diff --stat` prints
@@ -646,7 +898,18 @@ pub(crate) fn row_line(
             } else {
                 // Rounded, not truncated: git gives a 13-line change beside a
                 // 338-line one two marks (`+-`), and truncating gives one.
-                ((total * bar_budget * 2 + *widest) / ((*widest).max(1) * 2)).max(1)
+                let scaled = (total * bar_budget * 2 + *widest) / ((*widest).max(1) * 2);
+                // A file with a real addition *and* a real removal needs
+                // room for both marks - git's own diffstat bumps such a
+                // file's total to 2 rather than letting the smaller side
+                // round away to nothing (verified against a real `git diff
+                // --stat`: a 1-add/1-del file beside an 800-change one
+                // prints `2 +-`, never a bare `1 +`).
+                if *added > 0 && *removed > 0 {
+                    scaled.max(2)
+                } else {
+                    scaled.max(1)
+                }
             };
             let plus = if *added == 0 {
                 0
@@ -657,16 +920,25 @@ pub(crate) fn row_line(
                 .saturating_sub(plus)
                 .min(if *removed == 0 { 0 } else { marks });
             let mut spans = vec![
-                Span::raw(format!("{:<path_width$} ", fit_path(path, path_width))),
+                Span::raw(format!(
+                    "{} ",
+                    crate::grid::pad_display_width(&fit_path(path, path_width), path_width)
+                )),
                 Span::raw(format!("| {total:>4} ")),
             ];
+            // `magit-diffstat-added`/`-removed`, not the `magit-diff-*`
+            // pair - doom-themes-base darkens the latter by 0.2 and
+            // leaves these at `vc-added`/`vc-deleted`. Resolved through
+            // the darkened pair here until the shortstat margin (`L x`)
+            // needed the same two faces and they were read from the
+            // theme source.
             spans.push(Span::styled(
                 "+".repeat(plus),
-                Style::default().fg(theme.diff_add),
+                Style::default().fg(theme.diffstat_add),
             ));
             spans.push(Span::styled(
                 "-".repeat(minus),
-                Style::default().fg(theme.diff_del),
+                Style::default().fg(theme.diffstat_del),
             ));
             (Line::from(spans), cursor_style(is_cursor, theme))
         }
@@ -684,6 +956,30 @@ pub(crate) fn row_line(
         // commit counts), the `+`/`-` marker, the hash, then the summary.
         // `magit-cherry-equivalent` marks a commit whose patch is already
         // on the focus side - a cherry-pick or a rebase leaves those.
+        // `magit-log-wash-rev`'s reflog columns, dumped from a real buffer:
+        // the abbreviated hash, the row's number in two columns, then the
+        // action padded to sixteen - `magit-reflog-format-subject`'s own
+        // `(format "%-16s ")` - and the message.
+        Row::Reflog {
+            sha,
+            index,
+            action,
+            summary,
+            author,
+            date,
+        } => {
+            let mut spans = vec![
+                Span::styled(format!("{sha} "), Style::default().fg(theme.commit_sha)),
+                Span::raw(format!("{index:<2} ")),
+                Span::styled(
+                    format!("{action:<16} "),
+                    Style::default().fg(theme.upstream),
+                ),
+                Span::raw(summary.clone()),
+            ];
+            append_margin(&mut spans, margin, author, *date, None, theme);
+            (Line::from(spans), cursor_style(is_cursor, theme))
+        }
         Row::Cherry {
             equivalent,
             sha,
@@ -706,7 +1002,7 @@ pub(crate) fn row_line(
             // `magit-log-wash-rev` draws a margin on a cherry row too. The
             // cherry buffer's is on and the refs buffer's is not, and which
             // is which arrives already resolved.
-            append_margin(&mut spans, margin, author, *date, theme);
+            append_margin(&mut spans, margin, author, *date, None, theme);
             (Line::from(spans), cursor_style(is_cursor, theme))
         }
         Row::Ref {
@@ -720,6 +1016,7 @@ pub(crate) fn row_line(
             upstream_gone,
             summary,
             pad,
+            margin: ref_margin,
         } => {
             // `magit-refs--format-focus-column` formats into
             // `(format "%%%ss " width)` - right-aligned in `width` columns,
@@ -793,12 +1090,36 @@ pub(crate) fn row_line(
                 spans.push(Span::styled(format!("{upstream} "), style));
             }
             spans.push(Span::raw(summary.clone()));
+            // `magit-refs--maybe-format-margin`: a real committer/date
+            // when the read succeeded, else magit's own bare-overlay
+            // fallback - reserved columns, no text (#167).
+            match ref_margin {
+                Some((author, date)) => {
+                    append_margin(&mut spans, margin, author, *date, None, theme)
+                }
+                None => append_blank_margin(&mut spans, margin),
+            }
             (Line::from(spans), cursor_style(is_cursor, theme))
         }
-        Row::Stash { index, message } => (
-            Line::from(format!("stash@{{{index}}} {message}")),
-            cursor_style(is_cursor, theme),
-        ),
+        // The selector where a commit row puts its hash - magit propertizes
+        // it with `magit-hash` in `magit-log-wash-rev`, which is the same
+        // face a log row's hash wears, and then the message unsplit.
+        Row::Stash {
+            index,
+            message,
+            author,
+            date,
+        } => {
+            let mut spans = vec![
+                Span::styled(
+                    format!("stash@{{{index}}} "),
+                    Style::default().fg(theme.commit_sha),
+                ),
+                Span::raw(message.clone()),
+            ];
+            append_margin(&mut spans, margin, author, *date, None, theme);
+            (Line::from(spans), cursor_style(is_cursor, theme))
+        }
         // Magit prints the exit code right-aligned in three columns and
         // reddens a non-zero one, then the command as a section heading.
         Row::Process {
@@ -836,6 +1157,42 @@ pub(crate) fn row_line(
             cursor_style(is_cursor, theme),
         ),
         Row::MessageLine { text } => (Line::from(text.clone()), cursor_style(is_cursor, theme)),
+        // magit's `magit-submodule-list-columns` order is Path(25)
+        // Version(25) Branch(20), and no face on Path itself (Version and
+        // Branch do get faces there - bold/dirty/shadow, main-branch
+        // shadow - which this buffer's plain-text rows don't reproduce,
+        // the same call the refs buffer's own un-faced columns already
+        // make in places). A blank cell still occupies its column width,
+        // as magit's own blank ahead/behind cells do.
+        Row::Submodule {
+            path,
+            branch,
+            version,
+            unpulled_from_push_remote,
+            unpulled_from_upstream,
+            unpushed_to_push_remote,
+            unpushed_to_upstream,
+            stash_count,
+            branch_count,
+        } => {
+            // `magit-repolist-insert-count`'s blank-vs-`0` rule: an
+            // unresolved reference (no upstream/push-remote configured)
+            // is blank, not zero - `Option::None` carries that, `u32`
+            // alone can't.
+            let count = |n: &Option<u32>| n.map(|n| n.to_string()).unwrap_or_default();
+            (
+                Line::from(format!(
+                    "{path:<25}{:<25}{:<20}{:>3}{:>3}{:>3}{:>3}{stash_count:>3}{branch_count:>3}",
+                    version.as_deref().unwrap_or_default(),
+                    branch.as_deref().unwrap_or_default(),
+                    count(unpulled_from_push_remote),
+                    count(unpulled_from_upstream),
+                    count(unpushed_to_push_remote),
+                    count(unpushed_to_upstream),
+                )),
+                cursor_style(is_cursor, theme),
+            )
+        }
         Row::Empty => (
             Line::from(Span::styled(
                 "(empty)",
@@ -883,16 +1240,63 @@ pub(crate) fn scroll_line(line: Line<'static>, hscroll: usize) -> Line<'static> 
     let mut remaining = hscroll;
     let mut kept: Vec<Span<'static>> = Vec::new();
     for span in line.spans {
-        let len = span.content.chars().count();
-        if len <= remaining {
-            remaining -= len;
+        // `hscroll` is in *display* columns (it comes from `Line::width()`,
+        // which is unicode-width-aware), so the cut has to be measured the
+        // same way - a character count would over-scroll on anything wider
+        // than one column (CJK, most emoji) and could consume the whole
+        // span while still owing width, silently dropping the tail this
+        // pan exists to reveal.
+        let width = span.content.width();
+        if width <= remaining {
+            remaining -= width;
             continue;
         }
-        let text: String = span.content.chars().skip(remaining).collect();
+        let mut consumed = 0usize;
+        let text: String = span
+            .content
+            .chars()
+            .skip_while(|c| {
+                if consumed >= remaining {
+                    return false;
+                }
+                consumed += UnicodeWidthChar::width(*c).unwrap_or(0);
+                true
+            })
+            .collect();
         kept.push(Span::styled(text, span.style));
         remaining = 0;
     }
     Line::from(kept)
+}
+
+/// Emacs' mode-line `%p`: "print percent of buffer above top of window, or
+/// Top, Bot or All" (`C-h v mode-line-format`, checked live rather than
+/// recalled) - the one piece of ordinary Emacs chrome every `magit-mode`
+/// buffer shows and wagit never has, having no mode line (#154).
+///
+/// **The shape, not Emacs' own algorithm** - the file this sits beside
+/// makes the same call for horizontal scroll, and for the same reason:
+/// Emacs measures raw buffer character positions, including whatever is
+/// folded away under an invisible overlay, where wagit's rows are a flat
+/// list a folded section's children are simply absent from. `total_rows`
+/// is `rows.len()` *after* folding, so "percent of the buffer" becomes
+/// "percent of what's currently navigable" - the honest analogue given
+/// wagit's own fold model, not a deviation from it.
+///
+/// `total_rows == 0` and "the whole buffer fits" are both `All`, matching
+/// `%p`'s own third case rather than inventing a fourth answer for an
+/// empty buffer.
+pub(crate) fn scroll_position(offset: usize, total_rows: usize, viewport_height: usize) -> String {
+    if total_rows == 0 || total_rows <= viewport_height {
+        return "All".to_string();
+    }
+    if offset == 0 {
+        return "Top".to_string();
+    }
+    if offset + viewport_height >= total_rows {
+        return "Bot".to_string();
+    }
+    format!("{}%", (offset * 100) / total_rows)
 }
 
 /// Turns a `modal_view::grouped()` view into styled `Line`s: title, then
@@ -903,14 +1307,27 @@ pub(crate) fn scroll_line(line: Line<'static>, hscroll: usize) -> Line<'static> 
 /// elides one: `.../crates/wagit-render/src/view.rs`. The tail is
 /// what identifies a file, so the head is what goes.
 fn fit_path(path: &str, width: usize) -> String {
-    if path.chars().count() <= width {
+    // `width` is a display-column budget, so both the decision to truncate
+    // and the amount kept have to be measured that way - a char count
+    // undercounts a path holding CJK or emoji, letting one through wider
+    // than the column it is meant to fit and leaving `pad_display_width` to
+    // overshoot downstream.
+    if path.width() <= width {
         return path.to_string();
     }
     let keep = width.saturating_sub(3);
-    let tail: String = path
-        .chars()
-        .skip(path.chars().count().saturating_sub(keep))
-        .collect();
+    let chars: Vec<char> = path.chars().collect();
+    let mut tail_width = 0usize;
+    let mut start = chars.len();
+    for (i, c) in chars.iter().enumerate().rev() {
+        let w = UnicodeWidthChar::width(*c).unwrap_or(0);
+        if tail_width + w > keep {
+            break;
+        }
+        tail_width += w;
+        start = i;
+    }
+    let tail: String = chars[start..].iter().collect();
     format!("...{tail}")
 }
 
@@ -918,30 +1335,51 @@ fn fit_path(path: &str, width: usize) -> String {
 /// shape (from the session, since which buffer is showing decides it), how
 /// wide the row is, and the instant to measure ages against.
 ///
-/// `now` is passed in rather than read per row so that every row in a frame
-/// agrees, and so `margin::render` stays pure.
+/// `now` and `utc_offset_seconds` are passed in rather than read per row so
+/// that every row in a frame agrees, and so `margin::render` stays pure.
 #[derive(Clone, Copy)]
 pub(crate) struct MarginSpec {
     pub margin: wagit_view::Margin,
     pub total_width: usize,
     pub now: i64,
+    /// The viewer's current UTC offset, in seconds - only read under
+    /// [`wagit_view::MarginStyle::Date`], see `margin::format_date`.
+    pub utc_offset_seconds: i32,
 }
 
 /// Cuts a row's spans down to `width` columns, ellipsising the last one
 /// that survives. Only a commit row needs this - it is the one row that has
 /// to leave space for something drawn after it.
 fn truncate_spans(spans: &mut Vec<Span<'static>>, width: usize) {
+    // `width` is a display-column budget (see `append_margin`'s own `used`)
+    // and has to be spent that way - a char count lets a span full of CJK
+    // or emoji through untruncated while believing it fits.
+    let ellipsis_width = UnicodeWidthChar::width('…').unwrap_or(1);
     let mut remaining = width;
     let mut kept: Vec<Span<'static>> = Vec::new();
     for span in spans.drain(..) {
-        let len = span.content.chars().count();
-        if len <= remaining {
-            remaining -= len;
+        let w = span.content.width();
+        if w <= remaining {
+            remaining -= w;
             kept.push(span);
             continue;
         }
-        if remaining > 0 {
-            let text: String = span.content.chars().take(remaining - 1).collect();
+        if remaining >= ellipsis_width {
+            let budget = remaining - ellipsis_width;
+            let mut consumed = 0usize;
+            let text: String = span
+                .content
+                .chars()
+                .take_while(|c| {
+                    let cw = UnicodeWidthChar::width(*c).unwrap_or(0);
+                    if consumed + cw > budget {
+                        false
+                    } else {
+                        consumed += cw;
+                        true
+                    }
+                })
+                .collect();
             kept.push(Span::styled(format!("{text}…"), span.style));
         }
         break;
@@ -1133,6 +1571,7 @@ mod tests {
             push_remote: None,
             push_summary: None,
             tag: None,
+            next_tag: None,
         }
     }
 
@@ -1176,6 +1615,88 @@ mod tests {
             vec![
                 "Head:     main initial commit",
                 "Merge:    origin/main initial commit"
+            ]
+        );
+    }
+
+    fn tag(name: &str, commits_since: u32) -> wagit_domain::types::TagDistance {
+        wagit_domain::types::TagDistance {
+            tag: name.into(),
+            commits_since,
+        }
+    }
+
+    fn tag_line(this: Option<(&str, u32)>, next: Option<(&str, u32)>) -> Option<String> {
+        let mut b = branch();
+        b.head_summary = Some("initial commit".into());
+        b.tag = this.map(|(n, c)| tag(n, c));
+        b.next_tag = next.map(|(n, c)| tag(n, c));
+        header_lines(&b, &crate::theme::default_theme())
+            .iter()
+            .map(line_text)
+            .find(|line| line.starts_with("Tag"))
+    }
+
+    /// `magit-insert-tags-header`, dumped from a real Doom status buffer
+    /// rather than reasoned about - all four shapes it can take.
+    ///
+    /// The label is `Tags:` only when **both** tags are present, not when
+    /// the next one is; a zero distance prints no count at all; and with
+    /// neither tag the line is absent rather than blank.
+    #[test]
+    fn the_tags_header_takes_magits_four_shapes() {
+        assert_eq!(
+            tag_line(Some(("v1", 0)), None).as_deref(),
+            Some("Tag:      v1")
+        );
+        assert_eq!(
+            tag_line(Some(("v1", 3)), None).as_deref(),
+            Some("Tag:      v1 (3)")
+        );
+        assert_eq!(
+            tag_line(Some(("v1", 1)), Some(("v2", 1))).as_deref(),
+            Some("Tags:     v1 (1), v2 (1)")
+        );
+        assert_eq!(
+            tag_line(None, Some(("v2", 2))).as_deref(),
+            Some("Tag:      v2 (2)"),
+            "one tag, so the singular label - even though it is the *next* one"
+        );
+        assert_eq!(tag_line(None, None), None, "omitted, not blank");
+    }
+
+    /// The two counts wear different faces, which the `cl-flet` makes easy
+    /// to miss: the current tag's is `magit-branch-local` and the next
+    /// tag's is `magit-tag`, the same face as both names.
+    ///
+    /// Asserted on **spans** rather than text, because the whole
+    /// distinction is invisible in `line_text` - the shortstat margin
+    /// records three face mutations surviving a text-only assertion.
+    #[test]
+    fn the_two_tag_counts_wear_different_faces() {
+        let theme = crate::theme::default_theme();
+        let mut b = branch();
+        b.head_summary = Some("initial commit".into());
+        b.tag = Some(tag("v1", 1));
+        b.next_tag = Some(tag("v2", 2));
+        let lines = header_lines(&b, &theme);
+        let line = lines
+            .iter()
+            .find(|l| line_text(l).starts_with("Tag"))
+            .expect("a tags line");
+
+        let coloured: Vec<(String, ratatui::style::Color)> = line
+            .spans
+            .iter()
+            .filter_map(|s| s.style.fg.map(|fg| (s.content.to_string(), fg)))
+            .collect();
+        assert_eq!(
+            coloured,
+            vec![
+                ("v1".to_string(), theme.tag),
+                ("1".to_string(), theme.head_branch),
+                ("v2".to_string(), theme.tag),
+                ("2".to_string(), theme.tag),
             ]
         );
     }
@@ -1242,11 +1763,13 @@ mod tests {
     #[test]
     fn a_commit_row_draws_its_lanes_between_the_hash_and_the_summary() {
         let row = Row::Commit {
+            signature: None,
             sha: "a4f06f2e51be".into(),
             summary: "Merge side".into(),
             decoration: None,
             author: "developer".into(),
             date: 0,
+            shortstat: None,
             graph: "*   ".into(),
         };
 
@@ -1261,11 +1784,13 @@ mod tests {
     #[test]
     fn a_fork_line_indents_its_lanes_under_the_commit_rows() {
         let commit = Row::Commit {
+            signature: None,
             sha: "a4f06f2e51be".into(),
             summary: "Merge side".into(),
             decoration: None,
             author: "developer".into(),
             date: 0,
+            shortstat: None,
             graph: "*   ".into(),
         };
         let fork = Row::GraphLine {
@@ -1284,6 +1809,173 @@ mod tests {
             line_text(&commit),
             line_text(&fork)
         );
+    }
+
+    /// `git diff --stat` scales a small file's bar against the block's
+    /// widest change, but never lets that scaling erase one side of a real
+    /// two-sided change - a file with a genuine addition *and* a genuine
+    /// removal keeps both marks even when it is dwarfed by its neighbour.
+    /// Verified against a real repository: `git diff --stat` on a 1-add/
+    /// 1-del file beside an 800-change file prints `2 +-`, never a bare
+    /// `1 +`. `Row::DiffStatFile::widest` is the same denominator that
+    /// already keeps a lone-sided small file from rounding away to zero
+    /// marks (see the sibling test below) - this is its two-sided twin.
+    #[test]
+    fn a_small_two_sided_change_keeps_both_of_its_marks_beside_a_much_larger_file() {
+        let row = Row::DiffStatFile {
+            path: "small.txt".into(),
+            added: 1,
+            removed: 1,
+            widest: 800,
+        };
+
+        let (line, _) = row_line(&row, &theme(), 0, false, 80, None);
+        let text = line_text(&line);
+
+        // Exact counts, not just presence - the bug this pins bumped the
+        // whole file's mark total, and a mutant that bumps it for *every*
+        // file (one-sided included) would still pass a bare `contains`
+        // check on this test alone.
+        assert_eq!(
+            (text.matches('+').count(), text.matches('-').count()),
+            (1, 1),
+            "expected exactly one `+` and one `-` mark, got {text:?}"
+        );
+    }
+
+    /// The sibling of the test above: a lone-sided small change (all
+    /// additions, no removals) still gets its one mark rather than
+    /// rounding away to nothing - `Row::DiffStatFile`'s own doc comment
+    /// ("A file with any change at all keeps one mark") already promises
+    /// this; pinned here so the two-sided fix above can't regress it, and
+    /// pinned to an exact count so a fix that bumps *every* file's marks
+    /// to two (not just two-sided ones) can't pass by accident.
+    #[test]
+    fn a_small_one_sided_change_still_gets_its_one_mark_beside_a_much_larger_file() {
+        let row = Row::DiffStatFile {
+            path: "small.txt".into(),
+            added: 2,
+            removed: 0,
+            widest: 800,
+        };
+
+        let (line, _) = row_line(&row, &theme(), 0, false, 80, None);
+        let text = line_text(&line);
+
+        assert_eq!(
+            (text.matches('+').count(), text.matches('-').count()),
+            (1, 0),
+            "expected exactly one `+` mark and no `-` mark, got {text:?}"
+        );
+    }
+
+    /// The path column is padded to `path_width` so the `|` count column
+    /// starts at the same place on every row - but `format!("{:<N}", ...)`
+    /// pads on Rust's own `width` count, which is *characters*, not
+    /// display columns (confirmed by hand: `format!("{:<10}", "中中中中中")`
+    /// prints 5 wide characters, worth 10 display columns, plus 5 more
+    /// space characters, for 15 total). A path holding CJK or emoji
+    /// therefore overshoots `path_width` in real terminal columns while
+    /// satisfying it in Rust's count, pushing the `|` right of where an
+    /// ASCII path's row puts it.
+    #[test]
+    fn a_wide_character_path_still_lines_up_its_count_column_with_an_ascii_ones() {
+        let ascii = Row::DiffStatFile {
+            path: "small.txt".into(),
+            added: 1,
+            removed: 0,
+            widest: 1,
+        };
+        let wide = Row::DiffStatFile {
+            path: "文件.txt".into(),
+            added: 1,
+            removed: 0,
+            widest: 1,
+        };
+
+        let (ascii_line, _) = row_line(&ascii, &theme(), 0, false, 80, None);
+        let (wide_line, _) = row_line(&wide, &theme(), 0, false, 80, None);
+
+        // Display *column*, not byte offset - `str::find` returns a byte
+        // index, and a CJK character is 3 UTF-8 bytes but only 2 display
+        // columns, so a byte-offset comparison would flag columns that are
+        // genuinely aligned in a real terminal as misaligned.
+        let bar_at = |text: &str| {
+            let idx = text.find('|').expect("a count column");
+            text[..idx].width()
+        };
+        assert_eq!(
+            bar_at(&line_text(&ascii_line)),
+            bar_at(&line_text(&wide_line)),
+            "{:?} vs {:?}",
+            line_text(&ascii_line),
+            line_text(&wide_line)
+        );
+    }
+
+    /// `fit_path`'s own truncation decision has to be measured in display
+    /// columns too, separately from the padding fix above: a path made
+    /// entirely of double-width characters can have a *char count* under
+    /// `width` while its *display width* is well over it, so a char-count
+    /// check lets it through untruncated - wider on screen than the column
+    /// it is meant to occupy.
+    #[test]
+    fn a_path_of_wide_characters_truncates_on_display_width_not_char_count() {
+        let path = "中".repeat(10); // 10 chars, 20 display columns
+        let fitted = fit_path(&path, 15);
+
+        assert_ne!(fitted, path, "a 20-column path was not truncated to 15");
+        assert!(
+            fitted.width() <= 15,
+            "fitted path is {} columns wide, wider than the 15-column budget: {fitted:?}",
+            fitted.width()
+        );
+        assert!(fitted.starts_with("..."), "{fitted:?}");
+    }
+
+    /// `SectionKind::Signature { good: true }` gets real Magit's
+    /// `magit-signature-good` colour - the one section heading whose
+    /// colour depends on `kind` at all. Every other kind (`DiffStat`
+    /// included) still gets the plain bold `section_header` colour, which
+    /// the second half of this test pins so a mutation collapsing the
+    /// `match` to one arm can't pass by accident.
+    #[test]
+    fn a_good_signature_heading_gets_the_signature_good_colour() {
+        let theme = theme();
+        let good = Row::SectionHeader {
+            title: "gpg: Good signature from \"Wagit Test <t@e.com>\" [ultimate]".into(),
+            kind: SectionKind::Signature { good: true },
+            expanded: false,
+        };
+        let (line, _) = row_line(&good, &theme, 0, false, 80, None);
+        assert_eq!(line.spans[0].style.fg, Some(theme.signature_good));
+
+        let diffstat = Row::SectionHeader {
+            title: "1 file changed, 1 insertion(+)".into(),
+            kind: SectionKind::DiffStat,
+            expanded: false,
+        };
+        let (line, _) = row_line(&diffstat, &theme, 0, false, 80, None);
+        assert_eq!(line.spans[0].style.fg, Some(theme.section_header));
+    }
+
+    /// `good: false` covers both "Can't check signature" and an
+    /// unrecognised gpg message - real Magit gives both `(italic bold)`
+    /// rather than one of its seven signature colours, so this asserts
+    /// the modifiers rather than a colour that isn't there.
+    #[test]
+    fn a_not_good_signature_heading_is_italic_bold_with_no_signature_colour() {
+        let theme = theme();
+        let row = Row::SectionHeader {
+            title: "gpg: Can't check signature: No public key".into(),
+            kind: SectionKind::Signature { good: false },
+            expanded: false,
+        };
+        let (line, _) = row_line(&row, &theme, 0, false, 80, None);
+        let style = line.spans[0].style;
+        assert_eq!(style.fg, None, "no signature colour for this case");
+        assert!(style.add_modifier.contains(Modifier::ITALIC));
+        assert!(style.add_modifier.contains(Modifier::BOLD));
     }
 
     fn spans_text(spans: &[Span<'_>]) -> String {
@@ -1513,8 +2205,11 @@ mod tests {
     /// into the gutter.
     #[test]
     fn a_hunk_header_is_indented_to_the_width_of_the_gutter() {
-        let (line, style) = hunk_header_line("@@ -1,4 +1,4 @@", false, false, 2, &theme());
-        assert_eq!(spans_text(&line.spans), "       @@ -1,4 +1,4 @@");
+        let (line, style) = hunk_header_line("@@ -1,4 +1,4 @@", false, false, 2, true, &theme());
+        // The fold marker takes the gutter's first two columns, so the
+        // header still starts where it did - which is the alignment this
+        // test is about.
+        assert_eq!(spans_text(&line.spans), " v     @@ -1,4 +1,4 @@");
         assert_eq!(style, Style::default().bg(theme().hunk_header_bg));
 
         // which is exactly where a diff line at the same gutter width puts
@@ -1533,9 +2228,26 @@ mod tests {
         assert_eq!(spans_text(&diff).find('+'), Some(7));
     }
 
+    /// A folded hunk says so, and says it without moving the heading: the
+    /// marker occupies gutter columns that were blank, so `@@` stays in the
+    /// same place whether the body is shown or hidden.
+    #[test]
+    fn a_folded_hunk_draws_the_collapsed_marker_without_moving_its_header() {
+        let open = hunk_header_line("@@ -1,4 +1,4 @@", false, false, 2, true, &theme()).0;
+        let shut = hunk_header_line("@@ -1,4 +1,4 @@", false, false, 2, false, &theme()).0;
+
+        assert_eq!(spans_text(&open.spans), " v     @@ -1,4 +1,4 @@");
+        assert_eq!(spans_text(&shut.spans), " >     @@ -1,4 +1,4 @@");
+        assert_eq!(
+            spans_text(&open.spans).find("@@"),
+            spans_text(&shut.spans).find("@@"),
+            "the header does not move when the body is folded away"
+        );
+    }
+
     #[test]
     fn the_hunk_point_is_in_takes_the_undiluted_band_and_marks_point_in_the_gutter() {
-        let (line, style) = hunk_header_line("@@ -1,4 +1,4 @@", true, true, 2, &theme());
+        let (line, style) = hunk_header_line("@@ -1,4 +1,4 @@", true, true, 2, true, &theme());
         assert_eq!(style, Style::default().bg(theme().hunk_header_highlight_bg));
         assert!(spans_text(&line.spans).starts_with('>'));
         assert!(line.spans[0].style.add_modifier.contains(Modifier::BOLD));
@@ -1620,6 +2332,7 @@ mod tests {
             summary: summary.into(),
             tip: "0123456789ab".into(),
             focus_count: None,
+            margin: None,
         };
         let listing = RefListing {
             locals: vec![
@@ -1658,6 +2371,98 @@ mod tests {
         );
     }
 
+    fn ref_row(margin: Option<(String, i64)>) -> wagit_view::node::Node {
+        wagit_view::node::Node::Ref {
+            kind: RefKind::Local,
+            name: "main".into(),
+            id: "refs/heads/main".into(),
+            focus: RefFocus::Blank,
+            focus_width: 1,
+            ahead: 0,
+            behind: 0,
+            upstream: None,
+            upstream_gone: false,
+            summary: "a commit".into(),
+            sha: "abc1234".into(),
+            pad: 1,
+            margin,
+        }
+    }
+
+    fn active_margin_spec() -> MarginSpec {
+        MarginSpec {
+            margin: wagit_view::Margin {
+                style: wagit_view::MarginStyle::Age,
+                details: true,
+                author_width: 18,
+                shortstat: false,
+            },
+            total_width: 80,
+            now: 60 * 60 * 24 * 3,
+            utc_offset_seconds: 0,
+        }
+    }
+
+    /// **A ref row with real margin data draws it** - the committer name
+    /// shows up in the rendered line once the margin is active (#167).
+    #[test]
+    fn a_ref_row_with_margin_data_draws_the_committer() {
+        let row = ref_row(Some(("Alice".to_string(), 0)));
+        let rows = crate::row::build_rows(&[row], None, false);
+
+        let (rendered, _) = row_line(&rows[0], &theme(), 0, false, 80, Some(active_margin_spec()));
+
+        assert!(
+            line_text(&rendered).contains("Alice"),
+            "the committer should be drawn: {}",
+            line_text(&rendered)
+        );
+    }
+
+    /// **A ref row with no margin data reserves the columns and draws
+    /// nothing** - magit's own bare `(magit-make-margin-overlay)`
+    /// fallback, not invented placeholder text. The mutant this catches:
+    /// falling through to `append_margin` with an empty author would
+    /// still pass a "no name shown" check, so the assertion is on the
+    /// row's overall *width* matching a row that did draw one, which only
+    /// holds if the same number of columns were reserved either way.
+    #[test]
+    fn a_ref_row_with_no_margin_data_reserves_columns_but_draws_nothing() {
+        let with_data = ref_row(Some(("Alice".to_string(), 0)));
+        let without_data = ref_row(None);
+        let rows = crate::row::build_rows(&[with_data, without_data], None, false);
+
+        let (with_line, _) = row_line(&rows[0], &theme(), 0, false, 80, Some(active_margin_spec()));
+        let (without_line, _) =
+            row_line(&rows[1], &theme(), 0, false, 80, Some(active_margin_spec()));
+
+        assert!(
+            !line_text(&without_line).contains("Alice"),
+            "no committer text: {}",
+            line_text(&without_line)
+        );
+        assert_eq!(
+            with_line.width(),
+            without_line.width(),
+            "the same number of columns is reserved either way"
+        );
+    }
+
+    /// Without an active margin at all, nothing is reserved regardless of
+    /// whether the row carries data - the ordinary case, since the read
+    /// never even runs while the margin is off.
+    #[test]
+    fn with_no_margin_spec_a_ref_row_is_unchanged_by_its_own_data() {
+        let with_data = ref_row(Some(("Alice".to_string(), 0)));
+        let without_data = ref_row(None);
+        let rows = crate::row::build_rows(&[with_data, without_data], None, false);
+
+        let (with_line, _) = row_line(&rows[0], &theme(), 0, false, 80, None);
+        let (without_line, _) = row_line(&rows[1], &theme(), 0, false, 80, None);
+
+        assert_eq!(line_text(&with_line), line_text(&without_line));
+    }
+
     /// Remote branches and tags line up under the width the local branches
     /// set - magit sizes the column once, buffer-locally, before either of
     /// those sections is inserted.
@@ -1688,6 +2493,7 @@ mod tests {
                 summary: "widgets again, unpushed".into(),
                 tip: "0123456789ab".into(),
                 focus_count: None,
+                margin: None,
             }],
             remotes: vec![RemoteRefs {
                 name: "origin".into(),
@@ -1699,6 +2505,7 @@ mod tests {
                         summary: "more widgets".into(),
                         tip: "0123456789ab".into(),
                         focus_count: None,
+                        margin: None,
                     },
                     RemoteRef {
                         name: "main".into(),
@@ -1706,6 +2513,7 @@ mod tests {
                         summary: "second commit, a longer summary line here".into(),
                         tip: "0123456789ab".into(),
                         focus_count: None,
+                        margin: None,
                     },
                 ],
             }],
@@ -1715,12 +2523,14 @@ mod tests {
                     message: "second commit, a longer summary line here".into(),
                     tip: "0123456789ab".into(),
                     focus_count: None,
+                    margin: None,
                 },
                 TagRef {
                     name: "v0.2.0".into(),
                     message: "annotated tag".into(),
                     tip: "0123456789ab".into(),
                     focus_count: None,
+                    margin: None,
                 },
             ],
         };
@@ -1786,6 +2596,7 @@ mod tests {
             summary: summary.into(),
             tip: "0123456789ab".into(),
             focus_count: Some(focus),
+            margin: None,
         };
         let listing = RefListing {
             locals: vec![
@@ -1855,6 +2666,7 @@ mod tests {
                 summary: "a commit".into(),
                 tip: "0123456789ab".into(),
                 focus_count: None,
+                margin: None,
             }],
             ..RefListing::default()
         };
@@ -1907,6 +2719,7 @@ mod tests {
                 summary: "a topic commit".into(),
                 tip: "0123456789ab".into(),
                 focus_count: Some((1, 0)),
+                margin: None,
             }],
             ..RefListing::default()
         };
@@ -1939,6 +2752,87 @@ mod tests {
         );
     }
 
+    /// The shortstat a commit was read with reaches the drawn row - the
+    /// `Node` to `Row` to `margin::render` hops, which nothing else here
+    /// covers.
+    ///
+    /// **Built from `Node`s through `build_rows` on purpose.** A
+    /// hand-built `Row::Commit` would not exercise `row.rs`'s own
+    /// conversion, and that conversion dropping the field is precisely
+    /// the regression this pins: passing `None` at the `append_margin`
+    /// call site left the entire workspace green until this existed.
+    #[test]
+    fn a_commit_rows_margin_draws_the_shortstat_it_was_read_with() {
+        let nodes = vec![wagit_view::node::Node::Commit {
+            signature: None,
+            sha: "63c7003".into(),
+            summary: "two in one out".into(),
+            decoration: None,
+            author: "developer".into(),
+            date: 0,
+            shortstat: Some(Some(wagit_domain::types::ShortStat {
+                files: 1,
+                insertions: Some(2),
+                deletions: Some(1),
+            })),
+            graph: String::new().into(),
+        }];
+        let rows = crate::row::build_rows(&nodes, None, false);
+        let spec = MarginSpec {
+            margin: wagit_view::Margin {
+                // Both ignored under the shortstat style, which is part
+                // of what this asserts: the author never appears.
+                style: wagit_view::MarginStyle::Age,
+                details: true,
+                author_width: 18,
+                shortstat: true,
+            },
+            total_width: 80,
+            now: 60 * 60 * 24 * 3,
+            utc_offset_seconds: 0,
+        };
+
+        let (rendered, _) = row_line(&rows[0], &theme(), 0, false, 80, Some(spec));
+
+        // The counts take `magit-diffstat-added`/`-removed` and the file
+        // count takes neither. Asserting the *text* alone passes with
+        // every span painted one colour, which is what the segment split
+        // exists to prevent - and with the two arms swapped, so the two
+        // colours are asserted apart rather than merely both present.
+        let faced: Vec<(&str, Option<ratatui::style::Color>)> = rendered
+            .spans
+            .iter()
+            .filter(|span| !span.content.trim().is_empty())
+            .map(|span| (span.content.as_ref(), span.style.fg))
+            .collect();
+        assert!(
+            faced.contains(&("2+", Some(theme().diffstat_add))),
+            "the insertion count is magit-diffstat-added: {faced:?}"
+        );
+        assert!(
+            faced.contains(&("1-", Some(theme().diffstat_del))),
+            "the deletion count is magit-diffstat-removed: {faced:?}"
+        );
+        assert!(
+            faced
+                .iter()
+                .any(|(text, fg)| text.trim() == "1" && *fg == Some(theme().disabled)),
+            "the file count is unfaced, as magit leaves it: {faced:?}"
+        );
+
+        let line = line_text(&rendered);
+        assert!(line.starts_with("63c7003 two in one out"), "{line}");
+        assert!(
+            line.trim_end().ends_with("2+    1-   1"),
+            "magit's `\"%5s %5s%4s\"`, insertions then deletions then \
+             files: {line}"
+        );
+        assert!(
+            !line.contains("developer") && !line.contains("3 days"),
+            "the shortstat replaces the author and the age: {line}"
+        );
+    }
+
     /// A cherry row carries the margin its buffer configures.
     /// `magit-log-wash-rev` draws one for the `cherry` style too, and
     /// `magit-cherry-margin` is `(t age … t 18)` - shown, with the author -
@@ -1960,10 +2854,12 @@ mod tests {
                 style: wagit_view::MarginStyle::Age,
                 details: true,
                 author_width: 18,
+                shortstat: false,
             },
             total_width: 80,
             // Three days after the commit, so the age is spelled out.
             now: 60 * 60 * 24 * 3,
+            utc_offset_seconds: 0,
         };
 
         let with = line_text(&row_line(&row, &theme(), 0, false, 80, Some(spec)).0);
@@ -1973,6 +2869,203 @@ mod tests {
 
         let without = line_text(&row_line(&row, &theme(), 0, false, 80, None).0);
         assert_eq!(without, "+ 63c7003 a topic commit");
+    }
+
+    /// A stash row is `stash@{N} <message>` and then the margin its buffer
+    /// configures - `magit-log-wash-rev` draws one for the `stash` style
+    /// too, and `magit-stashes-margin`'s INIT is t where
+    /// `magit-status-margin`'s is nil. So the same row ages in the stashes
+    /// buffer and draws nothing in the status buffer.
+    ///
+    /// Built from a `Node` rather than a hand-written `Row`, because the
+    /// two margin fields being *carried* through `build_rows` is half of
+    /// what is under test - a literal `Row` would assert them into
+    /// existence.
+    #[test]
+    fn a_stash_row_draws_a_margin_only_where_the_buffer_has_one() {
+        let nodes = [wagit_view::node::Node::Stash {
+            index: 0,
+            message: "On main: a stash".into(),
+            author: "developer".into(),
+            date: 0,
+        }];
+        let rows = crate::row::build_rows(&nodes, None, false);
+        let spec = MarginSpec {
+            margin: wagit_view::Margin {
+                style: wagit_view::MarginStyle::Age,
+                details: false,
+                author_width: 18,
+                shortstat: false,
+            },
+            total_width: 80,
+            // Three days after it was stashed, so the age is spelled out.
+            now: 60 * 60 * 24 * 3,
+            utc_offset_seconds: 0,
+        };
+
+        let with = line_text(&row_line(&rows[0], &theme(), 0, false, 80, Some(spec)).0);
+        assert!(with.starts_with("stash@{0} On main: a stash"), "{with}");
+        assert!(with.trim_end().ends_with("3 days"), "the age: {with}");
+        assert!(
+            !with.contains("developer"),
+            "AUTHOR is nil in magit-stashes-margin: {with}"
+        );
+
+        let without = line_text(&row_line(&rows[0], &theme(), 0, false, 80, None).0);
+        assert_eq!(without, "stash@{0} On main: a stash");
+    }
+
+    /// `append_margin` reserves the margin's columns by measuring how much
+    /// of the row's own text is already `used` and truncating past that
+    /// budget - but a commit summary is real user-authored text and can
+    /// hold CJK or emoji. Measuring `used` in characters instead of display
+    /// columns undercounts such a summary, so the truncate-or-pad decision
+    /// gets the wrong answer and the margin can be pushed clean off the
+    /// frame's own width. This pins the invariant `append_margin` exists
+    /// for: whatever the summary holds, the whole row - summary and margin
+    /// together - never exceeds the width it was given.
+    #[test]
+    fn a_wide_character_summary_still_leaves_room_for_the_margin() {
+        let row = Row::Commit {
+            signature: None,
+            sha: "1234567".into(),
+            // 30 characters, 60 display columns - well past the ~50-column
+            // budget `text_width` leaves once the margin below is
+            // subtracted from `total_width`, but a char-count `used` would
+            // read it as only 30 columns used and skip truncation entirely.
+            summary: "中".repeat(30),
+            decoration: None,
+            author: "developer".into(),
+            date: 0,
+            shortstat: None,
+            graph: "".into(),
+        };
+        let spec = MarginSpec {
+            margin: wagit_view::Margin {
+                style: wagit_view::MarginStyle::Age,
+                details: true,
+                author_width: 18,
+                shortstat: false,
+            },
+            total_width: 80,
+            now: 0,
+            utc_offset_seconds: 0,
+        };
+
+        let (line, _) = row_line(&row, &theme(), 0, false, 80, Some(spec));
+
+        assert!(
+            line.width() <= 80,
+            "row is {} columns wide, over its 80-column budget: {:?}",
+            line.width(),
+            line_text(&line)
+        );
+    }
+
+    /// The merge-preview buffer's file heading, dumped from a real
+    /// `magit-merge-preview-mode`:
+    ///
+    /// ```text
+    /// new file   added.txt (added in remote)
+    /// changed    f.txt (changed in both)
+    /// ```
+    ///
+    /// Two things an ordinary diff row does not do: the word is
+    /// merge-tree's (`changed`, where a diff says `modified`), and the
+    /// status is repeated after the path. `merged` alone gets no suffix -
+    /// magit sets its `long-status` to nil.
+    /// **A file row wears the same `v`/`>` its section heading does**, and
+    /// a file with nothing to fold wears neither. Magit gates its own
+    /// indicator on `magit-section-content-p`
+    /// (`magit-section-maybe-update-visibility-indicator`), and a live dump
+    /// of an untracked file section reports `children=0 content=nil`, where
+    /// a modified file's reports `children=2 content=t`.
+    ///
+    /// **The glyph is a knowing divergence.** `v`/`>` are magit's
+    /// *graphical-frame* fringe bitmaps (`magit-fringe-bitmap>`/`-bitmapv`),
+    /// and `magit-section-visibility-indicators`' docstring says terminal
+    /// frames "do not have fringes and thus do not support the first form" -
+    /// a terminal magit uses the second element, `("…" . t)`, appending an
+    /// ellipsis to a collapsed heading and nothing to an expanded one. wagit
+    /// keeps `v`/`>`: this is presentation, which the standing parity rule
+    /// carves out, and the pair is already the convention across every
+    /// buffer. Recorded so the next reader does not "fix" it toward `…`.
+    #[test]
+    fn a_file_row_wears_the_fold_marker_its_section_heading_wears() {
+        use crate::row::build_rows;
+        use wagit_view::node::Node;
+        let file = |foldable| Node::File {
+            path: "f.txt".into(),
+            kind: ChangeKind::Modified,
+            old_path: None,
+            merge_status: None,
+            foldable,
+        };
+        let hunk = || Node::Hunk {
+            path: "f.txt".into(),
+            hunk_index: 0,
+            ranges: wagit_domain::types::HunkRanges {
+                old_start: 1,
+                old_count: 1,
+                new_start: 1,
+                new_count: 1,
+            },
+            header: "@@ -1 +1 @@".into(),
+        };
+        let text = |nodes: &[Node]| {
+            let rows = build_rows(nodes, None, true);
+            line_text(&row_line(&rows[0], &theme(), 0, false, 80, None).0)
+        };
+
+        assert_eq!(
+            text(&[file(true), hunk()]),
+            "v modified   f.txt",
+            "its hunks are on screen"
+        );
+        assert_eq!(
+            text(&[file(true)]),
+            "> modified   f.txt",
+            "foldable, but its hunks are folded away"
+        );
+        assert_eq!(
+            text(&[file(false)]),
+            "modified   f.txt",
+            "nothing to fold, so no indicator at all - magit's own gate"
+        );
+    }
+
+    #[test]
+    fn a_merge_preview_row_uses_merge_trees_own_words() {
+        use wagit_domain::types::MergeStatus;
+        // `expanded: None` keeps this test about the merge-preview *words*
+        // rather than the fold marker, which has its own test.
+        let row = |status: Option<MergeStatus>, kind| Row::File {
+            path: "f.txt".into(),
+            kind,
+            old_path: None,
+            merge_status: status,
+            expanded: None,
+        };
+        let text = |row: &Row| line_text(&row_line(row, &theme(), 0, false, 80, None).0);
+
+        assert_eq!(
+            text(&row(Some(MergeStatus::ChangedInBoth), ChangeKind::Modified)),
+            "changed    f.txt (changed in both)"
+        );
+        assert_eq!(
+            text(&row(Some(MergeStatus::AddedInRemote), ChangeKind::Added)),
+            "new file   f.txt (added in remote)"
+        );
+        assert_eq!(
+            text(&row(Some(MergeStatus::Merged), ChangeKind::Modified)),
+            "merged     f.txt",
+            "the one status magit gives no suffix"
+        );
+        assert_eq!(
+            text(&row(None, ChangeKind::Modified)),
+            "modified   f.txt",
+            "and an ordinary diff row is untouched"
+        );
     }
 
     /// A repository with no commits gets magit's own line, and *only* it -
@@ -2014,7 +3107,11 @@ mod tests {
             upstream_summary: Some("a commit on the remote".into()),
             push_remote: Some("origin/main".into()),
             push_summary: Some("a commit on the remote".into()),
-            tag: Some("v1".into()),
+            tag: Some(wagit_domain::types::TagDistance {
+                tag: "v1".into(),
+                commits_since: 0,
+            }),
+            next_tag: None,
             ..branch()
         };
 
@@ -2098,5 +3195,103 @@ mod tests {
                 "     \\ No newline at end of file",
             ]
         );
+    }
+
+    /// Emacs' own `%p` (#154): "All" whenever there is nothing to scroll,
+    /// whatever the offset happens to be - an empty buffer included, since
+    /// "the whole buffer fits" is trivially true of zero rows too.
+    #[test]
+    fn all_covers_a_short_buffer_regardless_of_offset() {
+        assert_eq!(scroll_position(0, 10, 20), "All");
+        assert_eq!(scroll_position(0, 10, 10), "All", "fits exactly");
+        assert_eq!(scroll_position(0, 0, 20), "All", "an empty buffer");
+        // The name's actual claim: the guard is on `total_rows`/
+        // `viewport_height` alone, so an offset that could never arise in
+        // practice (nothing to scroll to) still reads `All` rather than a
+        // percentage - a version checking `offset == 0` first would pass
+        // every assertion above this one unnoticed.
+        assert_eq!(
+            scroll_position(5, 10, 20),
+            "All",
+            "a nonzero offset changes nothing once the buffer already fits"
+        );
+    }
+
+    /// `Top` and `Bot` are their own cases, not `0%`/`100%` - matching
+    /// `%p`'s own three named answers rather than treating them as two
+    /// points on the percentage scale.
+    #[test]
+    fn top_and_bot_are_named_not_percentages() {
+        assert_eq!(scroll_position(0, 100, 10), "Top");
+        // The last visible row is exactly the last row: offset 90, ten
+        // rows tall, 90 + 10 == 100.
+        assert_eq!(scroll_position(90, 100, 10), "Bot");
+        // One row short of the bottom still reads short of it.
+        assert_eq!(scroll_position(89, 100, 10), "89%");
+    }
+
+    #[test]
+    fn a_middle_offset_is_the_floor_of_its_own_percentage() {
+        assert_eq!(scroll_position(25, 100, 10), "25%");
+        // offset 20 of 30 rows is 66.66...%, which floors to 66 and would
+        // round to 67 - the two genuinely disagree here, unlike a case
+        // such as 33/99 (33.33...%, which floors *and* rounds to 33 and so
+        // cannot tell the two apart, the mistake a first cut of this test
+        // made). Floor is the answer, matching a scrollbar's usual "at
+        // least this far" reading rather than "nearest". `viewport_height`
+        // 5 keeps this shy of the `Bot` boundary (20 + 5 < 30).
+        assert_eq!(scroll_position(20, 30, 5), "66%");
+    }
+}
+
+#[cfg(test)]
+mod signature_colour_tests {
+    use super::*;
+    use wagit_domain::types::SignatureStatus as S;
+
+    /// `=S`'s only visible effect is the hash's colour, so the mapping is
+    /// the feature. Each verdict gets its own `magit-signature-*` face,
+    /// resolved through `doom-one` - and `expired-key` is deliberately a
+    /// *different* orange from `expired`, because `doom-themes-base`
+    /// overrides six of the seven faces and leaves that one on magit's own
+    /// `defface`.
+    #[test]
+    fn each_verdict_paints_the_hash_its_own_colour() {
+        let theme = crate::theme::doom_one_theme();
+
+        assert_eq!(
+            signature_colour(Some(S::Good), &theme),
+            theme.signature_good
+        );
+        assert_eq!(signature_colour(Some(S::Bad), &theme), theme.signature_bad);
+        assert_eq!(
+            signature_colour(Some(S::Untrusted), &theme),
+            theme.signature_untrusted
+        );
+        assert_eq!(
+            signature_colour(Some(S::Revoked), &theme),
+            theme.signature_revoked
+        );
+        assert_eq!(
+            signature_colour(Some(S::Error), &theme),
+            theme.signature_error
+        );
+        assert_ne!(
+            signature_colour(Some(S::Expired), &theme),
+            signature_colour(Some(S::ExpiredKey), &theme),
+            "two different oranges, and the distinction is doom-themes-base's"
+        );
+    }
+
+    /// **`N` and "not asked for" are the same colour and different facts.**
+    /// magit's own pcase folds `?N` and `_` onto `magit-hash`, so the
+    /// colour is right; the type keeps them apart because only one of them
+    /// is git's answer.
+    #[test]
+    fn an_unsigned_commit_and_an_unasked_one_both_take_the_hash_colour() {
+        let theme = crate::theme::doom_one_theme();
+
+        assert_eq!(signature_colour(Some(S::None), &theme), theme.commit_sha);
+        assert_eq!(signature_colour(None, &theme), theme.commit_sha);
     }
 }

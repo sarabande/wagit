@@ -17,6 +17,7 @@ pub fn branch() -> Branch {
         push_remote: None,
         push_summary: None,
         tag: None,
+        next_tag: None,
     }
 }
 
@@ -43,6 +44,40 @@ pub fn file_with_hunks(path: &str, hunks: usize) -> FileEntry {
     }
 }
 
+/// A snapshot holding exactly the given untracked, unstaged and staged
+/// files, for tests that need a row to *vanish* between two rebuilds - the
+/// shape the related-row fallback exists for.
+///
+/// The untracked list is there to be varied between the two snapshots. A
+/// section heading otherwise sits at the same index before and after, so a
+/// clamp lands on the right row by accident and the test passes without
+/// the fallback existing - which the first cut of every one of those tests
+/// did.
+pub fn snapshot_of(
+    untracked: Vec<FileEntry>,
+    unstaged: Vec<FileEntry>,
+    staged: Vec<FileEntry>,
+) -> RepoSnapshot {
+    RepoSnapshot {
+        untracked,
+        unstaged,
+        staged,
+        ..snapshot()
+    }
+}
+
+/// An untracked row: a file with no hunks, which is what git's status read
+/// produces for one.
+pub fn untracked(path: &str) -> FileEntry {
+    FileEntry {
+        path: path.into(),
+        mode: wagit_domain::types::EntryMode::Regular,
+        old_path: None,
+        kind: ChangeKind::Untracked,
+        hunks: Vec::new(),
+    }
+}
+
 /// Two unstaged files with two hunks each, plus a commit - enough shape for
 /// every navigation case (file-to-file, hunk-to-hunk, section boundaries).
 pub fn snapshot() -> RepoSnapshot {
@@ -53,10 +88,12 @@ pub fn snapshot() -> RepoSnapshot {
         unstaged: vec![file_with_hunks("a.txt", 2), file_with_hunks("b.txt", 2)],
         staged: Vec::new(),
         recent_commits: vec![Commit {
+            signature: None,
             sha: "abc1234".into(),
             summary: "a commit".into(),
             decoration: None,
             author: "Test".into(),
+            shortstat: None,
             date: 0,
         }],
         stashes: Vec::new(),

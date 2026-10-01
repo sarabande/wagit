@@ -5,8 +5,8 @@
 mod fake;
 
 use fake::{Call, Recorder};
-use wagit_domain::branch::{checkout_candidates, do_checkout, do_create_and_checkout};
-use wagit_domain::push::{Switches, push, push_to, set_upstream};
+use wagit_domain::branch::{checkout_candidates, create_and_checkout, do_checkout};
+use wagit_domain::push::{Switches, push, push_matching, push_refspecs, push_to, set_upstream};
 use wagit_domain::service::{
     BranchOps, MergeOps, MergeOptions, PushOptions, PushTarget, StashOps, StashOptions, SyncOps,
     TagOps,
@@ -37,6 +37,10 @@ impl SyncOps for FakeService {
             PushTarget::SetUpstream => "set-upstream".to_string(),
             PushTarget::Explicit(t) => format!("explicit:{t}"),
             PushTarget::Tag { tag, remote } => format!("tag:{tag}->{remote}"),
+            PushTarget::Matching { remote } => format!("matching:{remote}"),
+            PushTarget::Refspecs { remote, refspecs } => {
+                format!("refspecs:{remote}:{}", refspecs.join(","))
+            }
         };
         self.0.record(Call::Push {
             force_with_lease: o.force_with_lease,
@@ -59,6 +63,12 @@ impl SyncOps for FakeService {
 }
 
 impl BranchOps for FakeService {
+    fn edit_branch_description(&self, _branch: &str) -> Result<(), wagit_domain::GitError> {
+        unreachable!("not exercised by this test file")
+    }
+    fn containing_branches(&self, _rev: &str) -> Result<Vec<String>, wagit_domain::GitError> {
+        Ok(Vec::new())
+    }
     fn checkout(&self, target: &str) -> Result<(), wagit_domain::GitError> {
         self.0.record(Call::Checkout(target.to_string()));
         Ok(())
@@ -83,10 +93,16 @@ impl BranchOps for FakeService {
     fn list_branches_by_recency(&self) -> Result<Vec<String>, wagit_domain::GitError> {
         Ok(vec!["main".to_string(), "feature".to_string()])
     }
+    fn create_branch(&self, _name: &str, _start_point: &str) -> Result<(), wagit_domain::GitError> {
+        Ok(())
+    }
+    fn list_remote_branches(&self, _remote: &str) -> Result<Vec<String>, wagit_domain::GitError> {
+        Ok(Vec::new())
+    }
     fn list_local_branches(&self) -> Result<Vec<String>, wagit_domain::GitError> {
         unreachable!("not exercised by this test file")
     }
-    fn delete_branch(&self, _name: &str) -> Result<(), wagit_domain::GitError> {
+    fn delete_branches(&self, _names: &[&str], _force: bool) -> Result<(), wagit_domain::GitError> {
         unreachable!("not exercised by this test file")
     }
     fn rename_branch(&self, _from: &str, _to: &str) -> Result<(), wagit_domain::GitError> {
@@ -106,12 +122,39 @@ impl BranchOps for FakeService {
     ) -> Result<(), wagit_domain::GitError> {
         unreachable!("not exercised by this test file")
     }
+    fn branch_upstreams(&self) -> Result<Vec<(String, Option<String>)>, wagit_domain::GitError> {
+        Ok(Vec::new())
+    }
     fn current_branch(&self) -> Option<String> {
         unreachable!("not exercised by this test file")
     }
 }
 
 impl StashOps for FakeService {
+    fn stash_create(
+        &self,
+        _message: &str,
+        _index: bool,
+        _worktree: bool,
+        _untracked: wagit_domain::service::Untracked,
+    ) -> Result<String, wagit_domain::GitError> {
+        unreachable!("not exercised by this test file")
+    }
+    fn stash_store(&self, _message: &str, _rev: &str) -> Result<(), wagit_domain::GitError> {
+        unreachable!("not exercised by this test file")
+    }
+    fn stash_summary(&self) -> Result<String, wagit_domain::GitError> {
+        unreachable!("not exercised by this test file")
+    }
+    fn checkout_worktree_from_index(&self) -> Result<(), wagit_domain::GitError> {
+        unreachable!("not exercised by this test file")
+    }
+    fn clean_untracked(&self, _ignored: bool) -> Result<(), wagit_domain::GitError> {
+        unreachable!("not exercised by this test file")
+    }
+    fn discard_staged_changes(&self) -> Result<(), wagit_domain::GitError> {
+        unreachable!("not exercised by this test file")
+    }
     fn list_stashes(&self) -> Result<Vec<wagit_domain::types::Stash>, wagit_domain::GitError> {
         unreachable!("not exercised by this test file")
     }
@@ -143,8 +186,12 @@ impl StashOps for FakeService {
         self.0.record(Call::StashDrop(index));
         Ok(())
     }
-    fn stash_branch(&self, _index: u32, _name: &str) -> Result<(), wagit_domain::GitError> {
-        unreachable!("not exercised by this test file")
+    fn stash_branch(&self, index: u32, name: &str) -> Result<(), wagit_domain::GitError> {
+        self.0.record(Call::StashBranch {
+            index,
+            name: name.to_string(),
+        });
+        Ok(())
     }
     fn stash_patch_filename(&self, _index: u32) -> Result<String, wagit_domain::GitError> {
         unreachable!("not exercised by this test file")
@@ -157,13 +204,11 @@ impl TagOps for FakeService {
     }
     fn create_tag(
         &self,
-        _name: &str,
-        _rev: &str,
-        _force: bool,
+        _options: &wagit_domain::service::TagOptions<'_>,
     ) -> Result<(), wagit_domain::GitError> {
         unreachable!("not exercised by this test file")
     }
-    fn delete_tag(&self, _name: &str) -> Result<(), wagit_domain::GitError> {
+    fn delete_tags(&self, _names: &[String]) -> Result<(), wagit_domain::GitError> {
         unreachable!("not exercised by this test file")
     }
 }
@@ -173,6 +218,16 @@ impl MergeOps for FakeService {
         unreachable!("not exercised by this test file")
     }
     fn merge_abort(&self) -> Result<(), wagit_domain::GitError> {
+        unreachable!("not exercised by this test file")
+    }
+    fn merge_preview(
+        &self,
+        _head: &str,
+        _rev: &str,
+    ) -> Result<Vec<wagit_domain::types::MergePreviewFile>, wagit_domain::GitError> {
+        unreachable!("not exercised by this test file")
+    }
+    fn reset_worktree(&self, _target: &str) -> Result<(), wagit_domain::GitError> {
         unreachable!("not exercised by this test file")
     }
     fn reset(
@@ -282,20 +337,6 @@ fn checkout_passes_the_target_through() {
 }
 
 #[test]
-fn creating_a_branch_starts_from_head() {
-    let service = FakeService::default();
-    do_create_and_checkout(&service, "new-thing").expect("create");
-    assert_eq!(
-        service.only_call(),
-        Call::CreateBranch {
-            name: "new-thing".to_string(),
-            start_point: None
-        },
-        "wagit always branches from HEAD; an explicit start point is not exposed yet"
-    );
-}
-
-#[test]
 fn checkout_candidates_come_from_the_service() {
     let service = FakeService::default();
     assert_eq!(
@@ -379,27 +420,6 @@ fn keeping_the_index_is_a_flag_on_the_same_operation() {
     assert!(keep_index, "`x` stashes but leaves staged content staged");
 }
 
-/// Magit's Snapshot column records a stash *without* disturbing the working
-/// tree, which is a stash immediately followed by re-applying it. The order
-/// matters: applying before stashing would be a no-op, and the apply has to
-/// target the stash just created.
-#[test]
-fn a_snapshot_stashes_then_puts_everything_back() {
-    let service = FakeService::default();
-    stash::snapshot(&service, StashSwitches::default(), "snap").expect("snapshot");
-
-    let calls = service.calls();
-    assert_eq!(calls.len(), 2, "snapshot is stash-then-restore: {calls:#?}");
-    assert!(
-        matches!(&calls[0], Call::StashPush { message, .. } if message.as_deref() == Some("snap"))
-    );
-    assert_eq!(
-        calls[1],
-        Call::StashApply(0),
-        "restores the stash it just created, which is always stash@{{0}}"
-    );
-}
-
 /// Magit's `magit-push-tag` reads a tag and then a remote, and the domain
 /// keeps them as two named things rather than pre-joining them into argv.
 #[test]
@@ -450,4 +470,112 @@ fn tag_candidates_come_from_the_service() {
         wagit_domain::push::tag_candidates(&service),
         vec!["v2.0".to_string(), "v1.0".to_string()]
     );
+}
+
+/// `-F`/`-n` are plain flags: the popup's switch state reaches the argv,
+/// and neither is the same thing as `-f` `--force-with-lease` beside it.
+#[test]
+fn force_and_dry_run_ride_along_as_their_own_flags() {
+    let service = FakeService::default();
+
+    push(
+        &service,
+        Switches {
+            force: true,
+            dry_run: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    assert_eq!(
+        service.calls(),
+        vec![Call::Push {
+            force_with_lease: false,
+            no_verify: false,
+            target: "configured".into(),
+        }],
+        "force-with-lease stays off - `-F` is not `-f`"
+    );
+}
+
+/// `m` pushes the bare `:` refspec to one remote; `r` pushes the refspecs
+/// as read, already split on `crm-separator`.
+#[test]
+fn matching_and_refspec_pushes_name_their_targets() {
+    let service = FakeService::default();
+
+    push_matching(&service, "origin", Switches::default()).unwrap();
+    push_refspecs(
+        &service,
+        "origin",
+        &["HEAD:main".to_string(), "side".to_string()],
+        Switches::default(),
+    )
+    .unwrap();
+
+    let targets: Vec<String> = service
+        .calls()
+        .into_iter()
+        .map(|c| match c {
+            Call::Push { target, .. } => target,
+            other => panic!("expected pushes, got {other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        targets,
+        vec!["matching:origin", "refspecs:origin:HEAD:main,side"]
+    );
+}
+
+/// `magit-branch-and-checkout` routes a `stash@{N}` starting point through
+/// `git stash branch`, matched against `"^stash@{[0-9]+}$"` - **anchored at
+/// both ends**, so a branch merely named like a stash is not mistaken for
+/// one. Everything else is an ordinary `checkout -b`.
+#[test]
+fn only_an_exactly_shaped_stash_ref_routes_to_git_stash_branch() {
+    let stash_like = ["stash@{0}", "stash@{12}"];
+    for start in stash_like {
+        let service = FakeService::default();
+        create_and_checkout(&service, "resumed", start).unwrap();
+        let index: u32 = start
+            .trim_start_matches("stash@{")
+            .trim_end_matches('}')
+            .parse()
+            .unwrap();
+        assert_eq!(
+            service.calls(),
+            vec![Call::StashBranch {
+                index,
+                name: "resumed".into()
+            }],
+            "{start} is a stash"
+        );
+    }
+
+    // Each of these fails the pattern somewhere magit's anchors also
+    // reject: no index, a non-numeric one, trailing or leading text.
+    let not_stashes = [
+        "stash",
+        "stash@{}",
+        "stash@{x}",
+        "stash@{0}x",
+        "xstash@{0}",
+        "stash@{-1}",
+        // The one that separates a real anchor from a trailing trim: the
+        // regex ends at a single `}`, so a second one is no longer a match.
+        "stash@{0}}",
+    ];
+    for start in not_stashes {
+        let service = FakeService::default();
+        create_and_checkout(&service, "resumed", start).unwrap();
+        assert_eq!(
+            service.calls(),
+            vec![Call::CreateBranch {
+                name: "resumed".into(),
+                start_point: Some(start.into()),
+            }],
+            "{start} is an ordinary starting point"
+        );
+    }
 }

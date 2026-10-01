@@ -24,10 +24,15 @@ pub fn list_stashes(repository: &crate::Repository) -> Result<Vec<Stash>, GitErr
     lines
         .enumerate()
         .map(|(index, line)| {
-            let message = line.map_err(wrap)?.message.to_str_lossy().into_owned();
+            let line = line.map_err(wrap)?;
+            // magit reads `%aN` and `%at` here through a second format; the
+            // reflog line already carries both in the signature git wrote
+            // with it, so there is nothing to ask git for twice.
             Ok(Stash {
                 index: index as u32,
-                message,
+                message: line.message.to_str_lossy().into_owned(),
+                author: line.signature.name.to_string(),
+                date: line.signature.time.seconds,
             })
         })
         .collect()

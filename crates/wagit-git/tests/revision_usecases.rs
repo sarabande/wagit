@@ -203,8 +203,69 @@ fn precedes_names_the_nearest_later_tag() {
     let detail = service
         .commit_detail(&first, &DiffArgs::default())
         .expect("commit_detail");
-    assert_eq!(detail.precedes.as_deref(), Some("v2.0"));
+    let precedes = detail.precedes.expect("v2.0 contains it");
+    assert_eq!(precedes.tag, "v2.0");
     assert!(detail.follows.is_none(), "nothing is tagged before it");
+}
+
+/// **The count is `magit-rev-diff-count`, not the `~N` `describe
+/// --contains` prints** - and reading the suffix is the plausible wrong
+/// answer this fixture exists to fail.
+///
+/// `magit-get-next-tag` (magit-git.el:2077) truncates the describe output
+/// at the first `^`/`~` to get the *name*, throws the rest away, and asks
+/// a second question for the number:
+/// `(car (magit-rev-diff-count str rev))`, which is
+/// `rev-list --count --left-right TAG...REV` - "the number of commits in
+/// TAG but not in REV" per its own docstring. `~N` is a *first-parent
+/// generation distance*, so anything merged in from the side is invisible
+/// to it and the two disagree.
+///
+/// Here `describe --contains` says `v2.0~1` while magit says `2`, the
+/// merged `feature work` being the commit the suffix cannot see. Dumped
+/// from a live Magit 4.6.0 against this exact shape, not reasoned from
+/// the elisp: `(magit-get-next-tag rev t)` => `("v2.0" 2)`.
+#[test]
+fn precedes_counts_commits_in_the_tag_not_in_the_rev() {
+    let repo = repo_with_merge();
+    run(repo.path(), &["tag", "v2.0"]);
+    let main_work = sha(repo.path(), "HEAD~1");
+    let service = Repository::open(repo.path()).expect("open repo");
+
+    let detail = service
+        .commit_detail(&main_work, &DiffArgs::default())
+        .expect("commit_detail");
+
+    let precedes = detail.precedes.expect("v2.0 contains it");
+    assert_eq!(
+        (precedes.tag.as_str(), precedes.commits_since),
+        ("v2.0", 2),
+        "the merge and the feature commit are both in v2.0 and not in this \
+         rev; `describe --contains` reports the first-parent distance 1"
+    );
+}
+
+/// A commit does not precede its own tag, so the line is dropped outright
+/// rather than printed at distance 0 - `magit-get-next-tag`'s
+/// `(unless (equal str (magit-get-current-tag rev)) ...)`.
+///
+/// Unchanged by #149 and untested before it: the count that ticket added
+/// is read *after* this decision, so a version computing it first and
+/// letting a `(v1.0 0)` through renders a line magit does not have.
+#[test]
+fn a_commit_does_not_precede_the_tag_that_is_on_it() {
+    let repo = repo_with_merge();
+    let service = Repository::open(repo.path()).expect("open repo");
+
+    let tagged = service
+        .commit_detail(&sha(repo.path(), "v1.0"), &DiffArgs::default())
+        .expect("commit_detail");
+
+    assert!(
+        tagged.precedes.is_none(),
+        "v1.0 is on this commit, not ahead of it - got {:?}",
+        tagged.precedes
+    );
 }
 
 // ---- the diff popup's reads: a range, and the worktree ----
@@ -258,7 +319,7 @@ fn a_worktree_diff_combines_staged_and_unstaged_change() {
     let service = Repository::open(repo.path()).expect("open repo");
 
     let files = service
-        .diff_worktree(&DiffArgs::default())
+        .diff_worktree(None, &DiffArgs::default())
         .expect("diff_worktree");
 
     assert_eq!(files.len(), 1, "one path, one entry - not one per section");
@@ -288,8 +349,154 @@ fn a_worktree_diff_leaves_untracked_files_out() {
 
     assert!(
         service
-            .diff_worktree(&DiffArgs::default())
+            .diff_worktree(None, &DiffArgs::default())
             .expect("diff_worktree")
             .is_empty()
     );
+}
+
+/// `=g --show-signature` (#74): a commit signed with a throwaway ed25519
+/// key, verified through a `gpg.program` wrapper script that points gpg
+/// at a scratch keyring - set per *repository* (`git config gpg.program`
+/// and `user.signingkey`), never through the process environment.
+/// `support::init_repo`'s own doc comment already flags `std::env::
+/// set_var` as a race with sibling tests spawning git; gpg's `GNUPGHOME`
+/// is exactly that kind of process-wide state, and the wrapper sets it
+/// only for the one gpg process it execs, the same way `core.editor` is
+/// pinned per repository there instead of through `$EDITOR`.
+fn signed_repo() -> tempfile::TempDir {
+    let repo = init_repo();
+    let keyhome = repo.path().join(".gpg-test-home");
+    std::fs::create_dir(&keyhome).expect("create gpg homedir");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&keyhome, std::fs::Permissions::from_mode(0o700))
+            .expect("chmod gpg homedir");
+    }
+    let batch = repo.path().join("genkey.batch");
+    std::fs::write(
+        &batch,
+        "%no-protection\n\
+         Key-Type: EDDSA\n\
+         Key-Curve: ed25519\n\
+         Key-Usage: sign\n\
+         Name-Real: Wagit Test\n\
+         Name-Email: wagit-test@example.com\n\
+         Expire-Date: 0\n\
+         %commit\n",
+    )
+    .expect("write gpg batch file");
+    let status = std::process::Command::new("gpg")
+        .env("GNUPGHOME", &keyhome)
+        .args(["--batch", "--generate-key", batch.to_str().unwrap()])
+        .status()
+        .expect("run gpg --generate-key");
+    assert!(status.success(), "gpg --generate-key failed");
+
+    let listing = std::process::Command::new("gpg")
+        .env("GNUPGHOME", &keyhome)
+        .args(["--list-secret-keys", "--with-colons"])
+        .output()
+        .expect("list secret keys");
+    // A `fpr` record is `fpr:::::::::<fingerprint>:` - the fingerprint is
+    // the last non-empty field, not the first one after the prefix (which
+    // is one of eight empty fields gpg's colon format carries ahead of
+    // it). Checked against real `gpg --with-colons` output, not assumed.
+    let fingerprint = String::from_utf8_lossy(&listing.stdout)
+        .lines()
+        .find_map(|line| line.strip_prefix("fpr:"))
+        .and_then(|rest| rest.rsplit(':').find(|field| !field.is_empty()))
+        .expect("a fingerprint in gpg's --with-colons output")
+        .to_string();
+
+    let wrapper = repo.path().join("gpg-wrapper.sh");
+    std::fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\nexec env GNUPGHOME=\"{}\" gpg \"$@\"\n",
+            keyhome.display()
+        ),
+    )
+    .expect("write gpg wrapper");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod gpg wrapper");
+    }
+
+    run(
+        repo.path(),
+        &["config", "gpg.program", wrapper.to_str().unwrap()],
+    );
+    run(repo.path(), &["config", "user.signingkey", &fingerprint]);
+    repo
+}
+
+#[test]
+fn a_signed_commits_verification_text_is_reported() {
+    let repo = signed_repo();
+    std::fs::write(repo.path().join("f"), "x\n").unwrap();
+    run(repo.path(), &["add", "f"]);
+    run(repo.path(), &["commit", "-q", "-S", "-m", "signed commit"]);
+    let service = Repository::open(repo.path()).expect("open repo");
+
+    let args = DiffArgs {
+        show_signature: true,
+        ..DiffArgs::default()
+    };
+    let detail = service
+        .commit_detail(&sha(repo.path(), "HEAD"), &args)
+        .expect("commit_detail");
+
+    let block = detail.signature.expect("a signature block");
+    assert!(
+        block.heading.starts_with("gpg: Good signature from"),
+        "{block:?}"
+    );
+    assert!(
+        block
+            .lines
+            .iter()
+            .any(|line| line.starts_with("gpg: Signature made")),
+        "the raw gpg lines are kept for the folded body: {block:?}"
+    );
+}
+
+/// The switch off is the default (`DiffArgs::default()`), and it means no
+/// second shell-out at all - a signed commit's `signature` stays `None`
+/// unless `=g` actually asked for it.
+#[test]
+fn show_signature_off_reports_no_signature_even_for_a_signed_commit() {
+    let repo = signed_repo();
+    std::fs::write(repo.path().join("f"), "x\n").unwrap();
+    run(repo.path(), &["add", "f"]);
+    run(repo.path(), &["commit", "-q", "-S", "-m", "signed commit"]);
+    let service = Repository::open(repo.path()).expect("open repo");
+
+    let detail = service
+        .commit_detail(&sha(repo.path(), "HEAD"), &DiffArgs::default())
+        .expect("commit_detail");
+
+    assert_eq!(detail.signature, None);
+}
+
+/// An unsigned commit needs no gpg key at all to prove: git 2.55 prints
+/// nothing under `--show-signature` when there is nothing to verify, so
+/// `signature` stays `None` even with the switch on.
+#[test]
+fn an_unsigned_commit_reports_no_signature_even_when_asked_for() {
+    let repo = init_repo();
+    let service = Repository::open(repo.path()).expect("open repo");
+
+    let args = DiffArgs {
+        show_signature: true,
+        ..DiffArgs::default()
+    };
+    let detail = service
+        .commit_detail(&sha(repo.path(), "HEAD"), &args)
+        .expect("commit_detail");
+
+    assert_eq!(detail.signature, None);
 }

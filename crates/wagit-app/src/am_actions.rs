@@ -25,7 +25,7 @@
 //! bare `-p` is not something git accepts anyway (`-p<n>` wants a number),
 //! so the flag is treated as an ordinary value option.
 
-use crate::transient::{Command, Step, Switch, TransientAction};
+use crate::transient::{Command, Match, Step, Switch, TransientAction};
 use wagit_domain::GitError;
 use wagit_domain::service::prelude::*;
 use wagit_domain::types::{AmArgs, ApplyArgs};
@@ -91,19 +91,21 @@ pub fn args_from(options: &crate::transient::Options) -> AmArgs {
     }
 }
 
-const fn path_step(prompt: &'static str) -> Step<dyn GitService> {
+const fn path_step<C>(prompt: &'static str) -> Step<dyn GitService, C> {
     Step {
+        require_match: Match::Free,
         prompt,
         prompt_for: None,
         answered_by: None,
+        answered_by_ctx: None,
         choices: None,
         items: None,
         initial: None,
     }
 }
 
-const MAILDIR_STEPS: &[Step<dyn GitService>] = &[path_step("Apply mbox or Maildir")];
-const PATCHES_STEPS: &[Step<dyn GitService>] = &[path_step("Apply patch")];
+const MAILDIR_STEPS: &[Step<dyn GitService, Ctx>] = &[path_step("Apply mbox or Maildir")];
+const PATCHES_STEPS: &[Step<dyn GitService, Ctx>] = &[path_step("Apply patch")];
 
 pub const ACTIONS: &[TransientAction<dyn GitService, Ctx, GitError>] = &[
     TransientAction {
@@ -210,7 +212,7 @@ pub fn apply_args_from(options: &crate::transient::Options) -> ApplyArgs {
     }
 }
 
-const APPLY_STEPS: &[Step<dyn GitService>] = &[path_step("Apply patch")];
+const APPLY_STEPS: &[Step<dyn GitService, ApplyCtx>] = &[path_step("Apply patch")];
 
 pub const APPLY_ACTIONS: &[TransientAction<dyn GitService, ApplyCtx, GitError>] =
     &[TransientAction {

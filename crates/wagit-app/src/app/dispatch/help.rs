@@ -8,16 +8,43 @@
 use super::App;
 use wagit_domain::GitError;
 
-pub(super) fn dispatch(app: &mut App, tag: u8) -> Result<(), GitError> {
+/// **Every popup this opens is opened *over* `?`, not instead of it.**
+/// transient sends a prefix suffix to `transient--do-stack` in every arm
+/// of its dispatch table, so `q` in the popup a `?` row opens comes back
+/// to `?` rather than to the buffer.
+///
+/// Done here, once, rather than in each of the ~28 arms: the outer popup
+/// is taken before the arm runs and pushed back underneath whatever the
+/// arm opened. An arm that opens nothing - the `RUN_*` rows, which act on
+/// the status buffer - leaves it dropped, which is the row running and the
+/// transient exiting.
+pub(super) fn dispatch(app: &mut App, tag: u8, answers: &[String]) -> Result<(), GitError> {
+    let outer = app.take_modal();
+    let result = route(app, tag, answers);
+    if app.has_modal() {
+        app.stack_under(outer);
+    }
+    result
+}
+
+fn route(app: &mut App, tag: u8, answers: &[String]) -> Result<(), GitError> {
     use crate::dispatch_actions::{
-        OPEN_AM, OPEN_BISECT, OPEN_BRANCH, OPEN_CHERRY, OPEN_CHERRY_PICK, OPEN_CLONE, OPEN_COMMIT,
-        OPEN_DIFF, OPEN_DIFF_REFRESH, OPEN_FETCH, OPEN_GITIGNORE, OPEN_INIT, OPEN_JUMP,
-        OPEN_LOG_MENU, OPEN_LOG_REFRESH, OPEN_MERGE, OPEN_NOTES, OPEN_PATCH, OPEN_PULL, OPEN_PUSH,
-        OPEN_REBASE, OPEN_REMOTE, OPEN_RESET, OPEN_REVERT, OPEN_RUN, OPEN_SHOW_REFS, OPEN_STASH,
-        OPEN_SUBMODULE, OPEN_SUBTREE, OPEN_TAG, OPEN_WORKTREE, RUN_APPLY, RUN_BURY, RUN_DISCARD,
-        RUN_REFRESH, RUN_REVERSE, RUN_STAGE, RUN_STAGE_ALL, RUN_UNSTAGE, RUN_UNSTAGE_ALL,
+        DISPLAY_BUFFER, DISPLAY_STATUS, OPEN_AM, OPEN_BISECT, OPEN_BRANCH, OPEN_CHERRY,
+        OPEN_CHERRY_PICK, OPEN_CLONE, OPEN_COMMIT, OPEN_DIFF, OPEN_DIFF_REFRESH, OPEN_FETCH,
+        OPEN_GITIGNORE, OPEN_INIT, OPEN_JUMP, OPEN_LOG_MENU, OPEN_LOG_REFRESH, OPEN_MERGE,
+        OPEN_NOTES, OPEN_PATCH, OPEN_PULL, OPEN_PUSH, OPEN_REBASE, OPEN_REMOTE, OPEN_RESET,
+        OPEN_REVERT, OPEN_RUN, OPEN_SHOW_REFS, OPEN_STASH, OPEN_SUBMODULE, OPEN_SUBTREE, OPEN_TAG,
+        OPEN_WORKTREE, RUN_APPLY, RUN_BURY, RUN_DISCARD, RUN_REFRESH, RUN_REVERSE, RUN_STAGE,
+        RUN_STAGE_ALL, RUN_UNSTAGE, RUN_UNSTAGE_ALL,
     };
     match tag {
+        DISPLAY_BUFFER => {
+            let [name] = answers else {
+                unreachable!("DISPLAY_BUFFER_STEPS asks for exactly one")
+            };
+            app.display_buffer_named(name);
+        }
+        DISPLAY_STATUS => app.display_status(),
         OPEN_COMMIT => app.open_commit_transient(),
         OPEN_PUSH => app.open_push_transient(),
         OPEN_STASH => app.open_stash_transient(),

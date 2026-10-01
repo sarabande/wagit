@@ -2,12 +2,12 @@
 //! filesystem rename for an untracked one. The source is resolved from
 //! point (no picker, no free-text source question - the same directness
 //! `K` already has); only the destination is a bare prompt, and its
-//! wording names the file being moved via `Modal::prompt_with`, since a
-//! `Step` alone has no way to see what's at point.
+//! wording names the file being moved, which the step builds from what
+//! the prompt was opened on.
 
 mod support;
 
-use support::{init_repo, run};
+use support::{TestDriver, init_repo, new_driver, run};
 
 use wagit_app::{App, Key, KeyCode};
 use wagit_domain::service::prelude::*;
@@ -24,9 +24,9 @@ fn key(c: char) -> Key {
     Key::char(c)
 }
 
-fn type_text(app: &mut App, text: &str) {
+fn type_text(driver: &mut TestDriver, app: &mut App, text: &str) {
     for c in text.chars() {
-        app.handle_key(key(c));
+        driver.press(app, key(c));
     }
 }
 
@@ -64,18 +64,19 @@ fn hunk_row_index(app: &App, path: &str) -> usize {
         .unwrap_or_else(|| panic!("no Hunk node for {path}"))
 }
 
-/// `R`'s prompt names the file it resolved from point - the whole reason
-/// `Modal::prompt_with` exists, since a bare `Step` cannot compute this
-/// itself.
+/// `R`'s prompt names the file it resolved from point, worded by the step
+/// itself from what the prompt was opened on.
 #[test]
 fn r_opens_a_bare_prompt_naming_the_file_at_point() {
     let repo = init_repo();
     std::fs::write(repo.path().join("committed.txt"), "changed\n").unwrap();
 
     let mut app = new_app(repo.path());
+
+    let mut driver = new_driver(repo.path());
     app.select(file_row_index(&app, "committed.txt"));
 
-    app.handle_key(key('R'));
+    driver.press(&mut app, key('R'));
 
     assert_eq!(
         prompt(&app).as_deref(),
@@ -96,10 +97,12 @@ fn rename_on_a_tracked_file_uses_git_mv() {
     std::fs::write(repo.path().join("committed.txt"), "changed\n").unwrap();
 
     let mut app = new_app(repo.path());
+
+    let mut driver = new_driver(repo.path());
     app.select(file_row_index(&app, "committed.txt"));
-    app.handle_key(key('R'));
-    type_text(&mut app, "renamed.txt");
-    app.handle_key(Key::new(KeyCode::Enter));
+    driver.press(&mut app, key('R'));
+    type_text(&mut driver, &mut app, "renamed.txt");
+    driver.press(&mut app, Key::new(KeyCode::Enter));
 
     assert!(!repo.path().join("committed.txt").exists());
     assert_eq!(
@@ -120,10 +123,12 @@ fn rename_on_an_untracked_file_uses_a_plain_filesystem_rename() {
     std::fs::write(repo.path().join("new.txt"), "brand new\n").unwrap();
 
     let mut app = new_app(repo.path());
+
+    let mut driver = new_driver(repo.path());
     app.select(file_row_index(&app, "new.txt"));
-    app.handle_key(key('R'));
-    type_text(&mut app, "moved.txt");
-    app.handle_key(Key::new(KeyCode::Enter));
+    driver.press(&mut app, key('R'));
+    type_text(&mut driver, &mut app, "moved.txt");
+    driver.press(&mut app, Key::new(KeyCode::Enter));
 
     assert!(!repo.path().join("new.txt").exists());
     assert_eq!(
@@ -155,10 +160,12 @@ fn renaming_an_untracked_file_into_an_existing_directory_keeps_the_original_base
     std::fs::write(repo.path().join("new.txt"), "brand new\n").unwrap();
 
     let mut app = new_app(repo.path());
+
+    let mut driver = new_driver(repo.path());
     app.select(file_row_index(&app, "new.txt"));
-    app.handle_key(key('R'));
-    type_text(&mut app, "sub/");
-    app.handle_key(Key::new(KeyCode::Enter));
+    driver.press(&mut app, key('R'));
+    type_text(&mut driver, &mut app, "sub/");
+    driver.press(&mut app, Key::new(KeyCode::Enter));
 
     assert!(!repo.path().join("new.txt").exists());
     assert_eq!(
@@ -180,10 +187,12 @@ fn renaming_onto_a_directory_name_with_no_trailing_slash_refuses_rather_than_gue
     std::fs::write(repo.path().join("new.txt"), "brand new\n").unwrap();
 
     let mut app = new_app(repo.path());
+
+    let mut driver = new_driver(repo.path());
     app.select(file_row_index(&app, "new.txt"));
-    app.handle_key(key('R'));
-    type_text(&mut app, "sub");
-    app.handle_key(Key::new(KeyCode::Enter));
+    driver.press(&mut app, key('R'));
+    type_text(&mut driver, &mut app, "sub");
+    driver.press(&mut app, Key::new(KeyCode::Enter));
 
     assert!(
         repo.path().join("new.txt").exists(),
@@ -205,10 +214,12 @@ fn renaming_onto_an_existing_file_refuses_rather_than_clobbering_it() {
     std::fs::write(repo.path().join("new.txt"), "brand new\n").unwrap();
 
     let mut app = new_app(repo.path());
+
+    let mut driver = new_driver(repo.path());
     app.select(file_row_index(&app, "new.txt"));
-    app.handle_key(key('R'));
-    type_text(&mut app, "keep.txt");
-    app.handle_key(Key::new(KeyCode::Enter));
+    driver.press(&mut app, key('R'));
+    type_text(&mut driver, &mut app, "keep.txt");
+    driver.press(&mut app, Key::new(KeyCode::Enter));
 
     assert_eq!(
         std::fs::read_to_string(repo.path().join("keep.txt")).unwrap(),
@@ -226,17 +237,18 @@ fn renaming_onto_an_existing_file_refuses_rather_than_clobbering_it() {
 fn rename_works_from_the_revision_buffer_too() {
     let repo = init_repo();
     let mut app = new_app(repo.path());
+    let mut driver = new_driver(repo.path());
     app.open_log().expect("open_log");
-    app.handle_key(Key::new(KeyCode::Enter));
+    driver.press(&mut app, Key::new(KeyCode::Enter));
     assert!(matches!(
         app.view().header,
         wagit_view::Header::Revision { .. }
     ));
     app.select(file_row_index(&app, "committed.txt"));
 
-    app.handle_key(key('R'));
-    type_text(&mut app, "renamed.txt");
-    app.handle_key(Key::new(KeyCode::Enter));
+    driver.press(&mut app, key('R'));
+    type_text(&mut driver, &mut app, "renamed.txt");
+    driver.press(&mut app, Key::new(KeyCode::Enter));
 
     assert!(!repo.path().join("committed.txt").exists());
     assert!(repo.path().join("renamed.txt").exists());
@@ -252,9 +264,11 @@ fn rename_does_nothing_from_a_hunk_row() {
     std::fs::write(repo.path().join("committed.txt"), "changed\n").unwrap();
 
     let mut app = new_app(repo.path());
+
+    let mut driver = new_driver(repo.path());
     app.select(hunk_row_index(&app, "committed.txt"));
 
-    app.handle_key(key('R'));
+    driver.press(&mut app, key('R'));
 
     assert!(
         app.view().modal.is_none(),
@@ -270,9 +284,11 @@ fn rename_does_nothing_without_a_file_at_point() {
     run(repo.path(), &["add", "committed.txt"]);
 
     let mut app = new_app(repo.path());
+
+    let mut driver = new_driver(repo.path());
     app.select(0); // the "Staged changes" section header
 
-    app.handle_key(key('R'));
+    driver.press(&mut app, key('R'));
 
     assert!(app.view().modal.is_none());
     assert!(repo.path().join("committed.txt").exists());
@@ -285,9 +301,11 @@ fn rename_does_nothing_on_an_empty_destination() {
     std::fs::write(repo.path().join("committed.txt"), "changed\n").unwrap();
 
     let mut app = new_app(repo.path());
+
+    let mut driver = new_driver(repo.path());
     app.select(file_row_index(&app, "committed.txt"));
-    app.handle_key(key('R'));
-    app.handle_key(Key::new(KeyCode::Enter));
+    driver.press(&mut app, key('R'));
+    driver.press(&mut app, Key::new(KeyCode::Enter));
 
     assert!(repo.path().join("committed.txt").exists());
 }

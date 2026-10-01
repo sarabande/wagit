@@ -9,7 +9,7 @@
 
 mod support;
 
-use support::{init_repo, run};
+use support::{TestDriver, init_repo, new_driver, run};
 
 use wagit_app::{App, Key, KeyCode};
 use wagit_domain::service::prelude::*;
@@ -49,7 +49,7 @@ fn commit_summaries(app: &App) -> Vec<String> {
 /// Opens the log, then steps into a commit's revision buffer - leaving
 /// the log buffer holding entries that `q` will come back to without
 /// re-reading them.
-fn park_on_a_revision(app: &mut App) {
+fn park_on_a_revision(driver: &mut TestDriver, app: &mut App) {
     app.open_log().expect("open_log");
     let commit_row = app
         .nodes()
@@ -57,7 +57,7 @@ fn park_on_a_revision(app: &mut App) {
         .position(|node| matches!(node, Node::Commit { .. }))
         .expect("the log lists a commit");
     app.select(commit_row);
-    app.handle_key(Key::new(KeyCode::Enter));
+    driver.press(app, Key::new(KeyCode::Enter));
 }
 
 /// The case the whole ticket is about. The log buffer is open but not
@@ -67,12 +67,13 @@ fn park_on_a_revision(app: &mut App) {
 fn refresh_all_updates_a_log_buffer_that_is_not_showing() {
     let repo = init_repo();
     let mut app = new_app(repo.path());
-    park_on_a_revision(&mut app);
+    let mut driver = new_driver(repo.path());
+    park_on_a_revision(&mut driver, &mut app);
 
     commit(repo.path(), "made while the log was parked");
     app.refresh_all().expect("refresh_all");
 
-    app.handle_key(Key::char('q'));
+    driver.press(&mut app, Key::char('q'));
     assert!(
         commit_summaries(&app)
             .iter()
@@ -90,12 +91,13 @@ fn refresh_all_updates_a_log_buffer_that_is_not_showing() {
 fn plain_refresh_leaves_a_parked_log_buffer_alone() {
     let repo = init_repo();
     let mut app = new_app(repo.path());
-    park_on_a_revision(&mut app);
+    let mut driver = new_driver(repo.path());
+    park_on_a_revision(&mut driver, &mut app);
 
     commit(repo.path(), "made while the log was parked");
     app.refresh().expect("refresh");
 
-    app.handle_key(Key::char('q'));
+    driver.press(&mut app, Key::char('q'));
     assert!(
         !commit_summaries(&app)
             .iter()
@@ -112,12 +114,13 @@ fn plain_refresh_leaves_a_parked_log_buffer_alone() {
 fn the_g_key_refreshes_from_any_buffer() {
     let repo = init_repo();
     let mut app = new_app(repo.path());
-    park_on_a_revision(&mut app);
+    let mut driver = new_driver(repo.path());
+    park_on_a_revision(&mut driver, &mut app);
 
     commit(repo.path(), "made while the log was parked");
-    app.handle_key(Key::char('G'));
+    driver.press(&mut app, Key::char('G'));
 
-    app.handle_key(Key::char('q'));
+    driver.press(&mut app, Key::char('q'));
     assert!(
         commit_summaries(&app)
             .iter()
@@ -136,8 +139,10 @@ fn refresh_all_re_reads_an_open_diff_buffer() {
     std::fs::write(repo.path().join("committed.txt"), "first edit\n").unwrap();
 
     let mut app = new_app(repo.path());
-    app.handle_key(Key::char('d'));
-    app.handle_key(Key::char('w'));
+
+    let mut driver = new_driver(repo.path());
+    driver.press(&mut app, Key::char('d'));
+    driver.press(&mut app, Key::char('w'));
     assert!(
         diff_line_texts(&app)
             .iter()
@@ -147,7 +152,7 @@ fn refresh_all_re_reads_an_open_diff_buffer() {
     );
 
     std::fs::write(repo.path().join("committed.txt"), "second edit\n").unwrap();
-    app.handle_key(Key::char('G'));
+    driver.press(&mut app, Key::char('G'));
 
     assert!(
         diff_line_texts(&app)
@@ -174,10 +179,11 @@ fn a_buffer_that_can_no_longer_be_read_does_not_stop_the_others() {
     let repo = init_repo();
     run(repo.path(), &["branch", "feature"]);
     let mut app = new_app(repo.path());
+    let mut driver = new_driver(repo.path());
     app.open_cherry_buffer("feature", "main")
         .expect("open the cherry buffer");
-    app.handle_key(Key::char('q'));
-    park_on_a_revision(&mut app);
+    driver.press(&mut app, Key::char('q'));
+    park_on_a_revision(&mut driver, &mut app);
     run(repo.path(), &["branch", "-D", "feature"]);
 
     commit(repo.path(), "made while the log was parked");
@@ -187,7 +193,7 @@ fn a_buffer_that_can_no_longer_be_read_does_not_stop_the_others() {
         reported.is_err(),
         "the unreadable buffer is reported, not swallowed"
     );
-    app.handle_key(Key::char('q'));
+    driver.press(&mut app, Key::char('q'));
     assert!(
         commit_summaries(&app)
             .iter()
@@ -203,12 +209,13 @@ fn a_buffer_that_can_no_longer_be_read_does_not_stop_the_others() {
 ///
 /// Reached by parking on a revision, exactly like the log test: a first
 /// cut asserted after calling `open_refs_buffer` again, which re-reads,
-/// and so passed with `refresh_refs` stubbed out entirely. The mutation
+/// and so passed with `the refs buffer's own re-read` stubbed out entirely. The mutation
 /// caught it.
 #[test]
 fn refresh_all_updates_a_refs_buffer_that_is_not_showing() {
     let repo = init_repo();
     let mut app = new_app(repo.path());
+    let mut driver = new_driver(repo.path());
     app.open_refs_buffer("HEAD".to_string(), Default::default())
         .expect("open the refs buffer");
     let ref_row = app
@@ -217,12 +224,12 @@ fn refresh_all_updates_a_refs_buffer_that_is_not_showing() {
         .position(|node| matches!(node, Node::Ref { .. }))
         .expect("the refs buffer lists a ref");
     app.select(ref_row);
-    app.handle_key(Key::new(KeyCode::Enter));
+    driver.press(&mut app, Key::new(KeyCode::Enter));
 
     run(repo.path(), &["branch", "added-while-away"]);
     app.refresh_all().expect("refresh_all");
 
-    app.handle_key(Key::char('q'));
+    driver.press(&mut app, Key::char('q'));
     assert!(
         app.nodes()
             .iter()
@@ -245,10 +252,11 @@ fn refresh_all_re_reads_the_process_log_without_moving_point() {
     // first cut of this test.
     std::fs::write(repo.path().join("committed.txt"), "changed\n").unwrap();
     let mut app = new_app(repo.path());
+    let mut driver = new_driver(repo.path());
     app.stage_all().expect("a git write, which the log records");
     app.unstage_all().expect("and a second one");
 
-    app.handle_key(Key::char('$'));
+    driver.press(&mut app, Key::char('$'));
     assert!(
         app.nodes()
             .iter()
@@ -275,6 +283,48 @@ fn refresh_all_re_reads_the_process_log_without_moving_point() {
     );
 }
 
+/// The stashes buffer, parked the same way: `z l` opens it, `RET` on a
+/// row parks it behind the stash's own diff, and `q` comes back to the
+/// rows it was holding - never to a fresh read, which is what makes this
+/// about `G` rather than about re-opening.
+#[test]
+fn refresh_all_updates_a_stashes_buffer_that_is_not_showing() {
+    let repo = init_repo();
+    std::fs::write(repo.path().join("committed.txt"), "first\n").unwrap();
+    run(repo.path(), &["stash", "push", "-q", "-m", "first stash"]);
+    let mut app = new_app(repo.path());
+    let mut driver = new_driver(repo.path());
+
+    driver.press(&mut app, Key::char('z'));
+    driver.press(&mut app, Key::char('l'));
+    driver.press(&mut app, Key::new(KeyCode::Enter));
+
+    std::fs::write(repo.path().join("committed.txt"), "second\n").unwrap();
+    run(
+        repo.path(),
+        &["stash", "push", "-q", "-m", "made while parked"],
+    );
+    app.refresh_all().expect("refresh_all");
+
+    driver.press(&mut app, Key::char('q'));
+    let messages: Vec<String> = app
+        .nodes()
+        .iter()
+        .filter_map(|node| match node {
+            Node::Stash { message, .. } => Some(message.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        messages,
+        vec![
+            "On main: made while parked".to_string(),
+            "On main: first stash".to_string(),
+        ],
+        "the stashes buffer caught up"
+    );
+}
+
 /// A buffer that was never opened is never read: magit refreshes the
 /// repository's *live* buffers, and until `Y` there is no cherry buffer
 /// here at all.
@@ -294,7 +344,155 @@ fn refresh_all_re_reads_the_process_log_without_moving_point() {
 fn refresh_all_is_a_no_op_when_nothing_has_been_opened() {
     let repo = init_repo();
     let mut app = new_app(repo.path());
+    let mut driver = new_driver(repo.path());
 
     app.refresh_all()
         .expect("nothing has been opened, so there is nothing to re-read");
+}
+
+/// `G` refreshes the reflog buffer. It sits in `refresh_all`'s list and was
+/// asserted by nothing until this test - one of two arms the hand-written
+/// array carried unobserved.
+///
+/// **The buffer is never reopened**, which is the whole difficulty: `l r`
+/// re-reads, so observing the result through a second `l r` would pass
+/// with `refresh_all` gutted. Only the *diff* buffer has a `return_to`, so
+/// there is no burying back onto captured entries here either. Leaving it
+/// active and calling `refresh_all` directly is what isolates the array.
+#[test]
+fn refresh_all_updates_a_reflog_buffer() {
+    let repo = init_repo();
+    let mut app = new_app(repo.path());
+    let mut driver = new_driver(repo.path());
+
+    driver.press(&mut app, Key::char('l'));
+    driver.press(&mut app, Key::char('r'));
+    let before = reflog_summaries(&app);
+
+    commit(repo.path(), "made behind the buffer's back");
+    app.refresh_all().expect("refresh_all");
+
+    let after = reflog_summaries(&app);
+    assert!(
+        after.len() > before.len(),
+        "the reflog buffer caught up without being reopened: {before:?} then {after:?}"
+    );
+}
+
+/// And the modules-list buffer - the other unobserved arm, by the same
+/// route and for the same reason.
+#[test]
+fn refresh_all_updates_a_modules_buffer() {
+    let repo = init_repo();
+    let module = init_repo();
+    let second = init_repo();
+    let add = |path: &std::path::Path, name: &str| {
+        run(
+            repo.path(),
+            &[
+                "-c",
+                "protocol.file.allow=always",
+                "submodule",
+                "add",
+                "-q",
+                path.to_str().expect("utf-8"),
+                name,
+            ],
+        );
+        run(repo.path(), &["commit", "-q", "-m", "add a module"]);
+    };
+    add(module.path(), "mod");
+
+    let mut app = new_app(repo.path());
+    let mut driver = new_driver(repo.path());
+    driver.press(&mut app, Key::char('o'));
+    driver.press(&mut app, Key::char('l'));
+    assert_eq!(module_paths(&app), vec!["mod".to_string()]);
+
+    add(second.path(), "other");
+    app.refresh_all().expect("refresh_all");
+
+    assert_eq!(
+        module_paths(&app),
+        vec!["mod".to_string(), "other".to_string()],
+        "the modules buffer caught up without being reopened"
+    );
+}
+
+fn reflog_summaries(app: &App) -> Vec<String> {
+    app.nodes()
+        .iter()
+        .filter_map(|node| match node {
+            Node::Reflog { summary, .. } => Some(summary.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn module_paths(app: &App) -> Vec<String> {
+    app.nodes()
+        .iter()
+        .filter_map(|node| match node {
+            Node::Submodule { path, .. } => Some(path.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// `magit-log-select`'s buffer is refreshable like any other (#121), and
+/// this is the test ADR 0007 asks for: a buffer that gains a `Refresh`
+/// impl and a `refresh_buffer` arm with nothing asserting it is exactly
+/// the silent gap that ADR exists to close - *"two of its eight entries
+/// had nothing asserting them"*.
+///
+/// It reaches the buffer the way the session does rather than by
+/// re-opening it, which would re-read and prove nothing: `r k` opens the
+/// selection, `RET` visits a candidate's revision buffer, and `q` buries
+/// back onto the selection's *captured* entries.
+///
+/// **That return is the affordance the whole buffer exists for** - going
+/// to look at a commit and coming back to the still-pending pick is what
+/// a single-select picker cannot do - so this pins it as well as the
+/// refresh.
+#[test]
+fn refresh_all_updates_a_log_select_buffer_that_is_not_showing() {
+    let repo = init_repo();
+    let mut app = new_app(repo.path());
+    let mut driver = new_driver(repo.path());
+
+    driver.press(&mut app, Key::char('r'));
+    driver.press(&mut app, Key::char('k'));
+    assert!(
+        matches!(
+            app.view().header,
+            wagit_view::Header::Log { subject } if subject.contains("to remove it")
+        ),
+        "the selection is open"
+    );
+
+    // Park it: visit a candidate, which is an ordinary log binding.
+    driver.press(&mut app, Key::new(KeyCode::Enter));
+    assert!(
+        matches!(app.view().header, wagit_view::Header::Revision { .. }),
+        "RET visited the candidate"
+    );
+
+    commit(repo.path(), "made while away");
+    app.refresh_all().expect("refresh_all");
+
+    driver.press(&mut app, Key::char('q'));
+    assert!(
+        matches!(
+            app.view().header,
+            wagit_view::Header::Log { subject } if subject.contains("to remove it")
+        ),
+        "`q` came back to the still-pending selection, not to status"
+    );
+    assert!(
+        app.nodes().iter().any(
+            |node| matches!(node, Node::Commit { summary, .. } if summary == "made while away")
+        ),
+        "and it lists the commit made while the buffer was parked, \
+         without having been re-opened"
+    );
 }

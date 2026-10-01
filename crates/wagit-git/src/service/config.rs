@@ -16,4 +16,22 @@ impl ConfigOps for Repository {
     fn config_global(&self, key: &str) -> Option<String> {
         crate::commands::config_global(self.workdir(), key)
     }
+    fn config_bool(&self, key: &str) -> bool {
+        crate::commands::config_bool(self.workdir(), key)
+    }
+    fn config_bool_global(&self, key: &str) -> Option<String> {
+        crate::commands::config_bool_global(self.workdir(), key)
+    }
+    fn config_get_all(&self, key: &str) -> Vec<String> {
+        crate::commands::config_get_all(self.workdir(), key)
+    }
+    fn config_unset_value(&self, key: &str, value: &str) -> Result<(), GitError> {
+        crate::commands::config_unset_value(self.workdir(), key, value)
+    }
+    fn config_set_all(&self, key: &str, values: &[String]) -> Result<(), GitError> {
+        crate::commands::config_set_all(self.workdir(), key, values)
+    }
+    fn fetch_refspecs(&self) -> Vec<(String, String, String)> {
+        crate::commands::fetch_refspecs(self.workdir())
+    }
 }

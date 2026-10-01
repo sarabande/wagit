@@ -76,11 +76,65 @@ fn no_ff_records_a_merge_commit_where_a_fast_forward_would_not() {
         merge::Switches {
             no_ff: true,
             ff_only: false,
+            strategy: None,
         },
     )
     .expect("merge --no-ff");
 
     assert_eq!(head_parents(repo.path()), 2, "a real merge commit");
+}
+
+/// `--strategy=ours` is the one strategy whose effect shows on a merge that
+/// would otherwise succeed: git records a merge commit and keeps *our*
+/// tree, where the same merge without it fast-forwards to theirs. The
+/// paired case below is what makes that a claim about the strategy rather
+/// than about this repository's shape.
+#[test]
+fn the_ours_strategy_keeps_our_tree_and_still_records_a_merge() {
+    let repo = init_repo();
+    branch_with_their_change(repo.path());
+    let ours = std::fs::read_to_string(repo.path().join("committed.txt")).unwrap();
+    let service = Repository::open(repo.path()).expect("open repo");
+
+    merge(
+        &service,
+        "other",
+        merge::Switches {
+            ff_only: false,
+            no_ff: false,
+            strategy: Some("ours"),
+        },
+    )
+    .expect("merge -s ours");
+
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join("committed.txt")).unwrap(),
+        ours,
+        "their change was discarded"
+    );
+    assert_eq!(
+        head_parents(repo.path()),
+        2,
+        "and it is a merge, not a no-op: `ours` cannot fast-forward"
+    );
+}
+
+/// The other half of the pair: the identical merge with no strategy takes
+/// their content, so the assertion above is about `--strategy=ours` and not
+/// about what this repository happened to contain.
+#[test]
+fn the_same_merge_without_a_strategy_takes_their_tree_instead() {
+    let repo = init_repo();
+    branch_with_their_change(repo.path());
+    let service = Repository::open(repo.path()).expect("open repo");
+
+    merge(&service, "other", merge::Switches::default()).expect("merge");
+
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join("committed.txt")).unwrap(),
+        "line1\nTHEIRS\nline3\n",
+        "a plain merge fast-forwards"
+    );
 }
 
 #[test]
@@ -96,6 +150,7 @@ fn a_fast_forward_only_merge_refuses_divergent_history_and_changes_nothing() {
         merge::Switches {
             ff_only: true,
             no_ff: false,
+            strategy: None,
         },
     );
 
@@ -176,6 +231,7 @@ fn merging_without_committing_stages_the_result_and_stops() {
         merge::Switches {
             no_ff: true,
             ff_only: false,
+            strategy: None,
         },
     )
     .expect("merge --no-commit");

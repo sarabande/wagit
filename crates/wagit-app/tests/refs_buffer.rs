@@ -4,7 +4,7 @@
 
 mod support;
 
-use support::{init_repo, run};
+use support::{TestDriver, init_repo, new_driver, run};
 
 use wagit_app::{App, Key};
 use wagit_domain::service::prelude::*;
@@ -122,7 +122,8 @@ fn transient_rows(app: &App) -> Vec<(String, bool)> {
 fn the_show_refs_popup_lists_magits_rows_and_hides_r_outside_the_refs_buffer() {
     let repo = init_repo();
     let mut app = new_app(repo.path());
-    app.handle_key(key('y'));
+    let mut driver = new_driver(repo.path());
+    driver.press(&mut app, key('y'));
 
     assert_eq!(
         transient_rows(&app),
@@ -155,10 +156,10 @@ fn the_show_refs_popup_lists_magits_rows_and_hides_r_outside_the_refs_buffer() {
     );
 
     // Reopened over the refs buffer, `r` appears - and runs.
-    app.handle_key(Key::new(wagit_app::KeyCode::Esc));
-    app.handle_key(key('y'));
-    app.handle_key(key('y'));
-    app.handle_key(key('y'));
+    driver.press(&mut app, Key::new(wagit_app::KeyCode::Esc));
+    driver.press(&mut app, key('y'));
+    driver.press(&mut app, key('y'));
+    driver.press(&mut app, key('y'));
     assert_eq!(transient_rows(&app).last(), Some(&("r".to_string(), true)));
 }
 
@@ -176,8 +177,9 @@ fn r_turns_on_the_focus_columns_commit_counts() {
     run(repo.path(), &["checkout", "-q", "main"]);
     run(repo.path(), &["tag", "v1"]);
     let mut app = new_app(repo.path());
-    app.handle_key(key('y'));
-    app.handle_key(key('y'));
+    let mut driver = new_driver(repo.path());
+    driver.press(&mut app, key('y'));
+    driver.press(&mut app, key('y'));
 
     assert!(
         app.nodes().iter().all(|n| !matches!(
@@ -191,9 +193,9 @@ fn r_turns_on_the_focus_columns_commit_counts() {
     );
 
     // `y r`, then `b` for branches only.
-    app.handle_key(key('y'));
-    app.handle_key(key('r'));
-    app.handle_key(key('b'));
+    driver.press(&mut app, key('y'));
+    driver.press(&mut app, key('r'));
+    driver.press(&mut app, key('b'));
 
     assert_eq!(
         focus_cells(&app),
@@ -208,9 +210,9 @@ fn r_turns_on_the_focus_columns_commit_counts() {
     // `n` means "nothing" here, not "cancel" - it is one of the offered
     // answers, and an offered answer wins over the confirm modal's own
     // cancel keys.
-    app.handle_key(key('y'));
-    app.handle_key(key('r'));
-    app.handle_key(key('n'));
+    driver.press(&mut app, key('y'));
+    driver.press(&mut app, key('r'));
+    driver.press(&mut app, key('n'));
     assert!(app.nodes().iter().all(|n| !matches!(
         n,
         Node::Ref {
@@ -220,9 +222,9 @@ fn r_turns_on_the_focus_columns_commit_counts() {
     )));
 
     // `a` counts tags too.
-    app.handle_key(key('y'));
-    app.handle_key(key('r'));
-    app.handle_key(key('a'));
+    driver.press(&mut app, key('y'));
+    driver.press(&mut app, key('r'));
+    driver.press(&mut app, key('a'));
     assert_eq!(
         focus_cells(&app).last(),
         Some(&("v1".to_string(), "0/0".to_string()))
@@ -235,14 +237,15 @@ fn r_turns_on_the_focus_columns_commit_counts() {
 fn the_count_verbosity_survives_a_refresh() {
     let repo = init_repo();
     let mut app = new_app(repo.path());
-    app.handle_key(key('y'));
-    app.handle_key(key('y'));
-    app.handle_key(key('y'));
-    app.handle_key(key('r'));
-    app.handle_key(key('a'));
+    let mut driver = new_driver(repo.path());
+    driver.press(&mut app, key('y'));
+    driver.press(&mut app, key('y'));
+    driver.press(&mut app, key('y'));
+    driver.press(&mut app, key('r'));
+    driver.press(&mut app, key('a'));
 
     run(repo.path(), &["branch", "later"]);
-    app.handle_key(key('g'));
+    driver.press(&mut app, key('g'));
 
     assert_eq!(
         focus_cells(&app),
@@ -261,9 +264,10 @@ fn y_y_opens_the_refs_buffer_headed_by_the_ref_it_compares_against() {
     run(repo.path(), &["branch", "topic"]);
     run(repo.path(), &["tag", "v0.1.0"]);
     let mut app = new_app(repo.path());
+    let mut driver = new_driver(repo.path());
 
-    app.handle_key(key('y'));
-    app.handle_key(key('y'));
+    driver.press(&mut app, key('y'));
+    driver.press(&mut app, key('y'));
 
     assert_eq!(header(&app).as_deref(), Some("HEAD"));
     assert_eq!(
@@ -290,9 +294,10 @@ fn y_y_opens_the_refs_buffer_headed_by_the_ref_it_compares_against() {
 fn y_c_compares_against_the_current_branch_by_name() {
     let repo = init_repo();
     let mut app = new_app(repo.path());
+    let mut driver = new_driver(repo.path());
 
-    app.handle_key(key('y'));
-    app.handle_key(key('c'));
+    driver.press(&mut app, key('y'));
+    driver.press(&mut app, key('c'));
 
     assert_eq!(header(&app).as_deref(), Some("main"));
     // A *named* focus is magit's `*`, not `@` - the glyph says which of
@@ -305,11 +310,12 @@ fn y_c_compares_against_the_current_branch_by_name() {
 fn q_buries_the_refs_buffer_back_to_status() {
     let repo = init_repo();
     let mut app = new_app(repo.path());
-    app.handle_key(key('y'));
-    app.handle_key(key('y'));
+    let mut driver = new_driver(repo.path());
+    driver.press(&mut app, key('y'));
+    driver.press(&mut app, key('y'));
     assert_eq!(header(&app).as_deref(), Some("HEAD"));
 
-    app.handle_key(key('q'));
+    driver.press(&mut app, key('q'));
 
     assert!(
         matches!(app.view().header, Header::Status(_)),
@@ -325,13 +331,14 @@ fn q_buries_the_refs_buffer_back_to_status() {
 fn ret_on_a_ref_row_opens_that_commit_in_the_revision_buffer() {
     let repo = init_repo();
     let mut app = new_app(repo.path());
-    app.handle_key(key('y'));
-    app.handle_key(key('y'));
+    let mut driver = new_driver(repo.path());
+    driver.press(&mut app, key('y'));
+    driver.press(&mut app, key('y'));
 
     // Down onto the first ref row - the buffer opens on its section header.
-    app.handle_key(key('n'));
+    driver.press(&mut app, key('n'));
     assert!(matches!(app.focused_node(), Some(Node::Ref { .. })));
-    app.handle_key(Key::new(wagit_app::KeyCode::Enter));
+    driver.press(&mut app, Key::new(wagit_app::KeyCode::Enter));
 
     let Header::Revision { sha, .. } = app.view().header else {
         panic!("RET on a ref opens the revision buffer");
@@ -347,12 +354,13 @@ fn ret_on_a_ref_row_opens_that_commit_in_the_revision_buffer() {
 fn g_re_reads_the_refs_against_the_focus_the_buffer_holds() {
     let repo = init_repo();
     let mut app = new_app(repo.path());
-    app.handle_key(key('y'));
-    app.handle_key(key('c'));
+    let mut driver = new_driver(repo.path());
+    driver.press(&mut app, key('y'));
+    driver.press(&mut app, key('c'));
     assert_eq!(ref_names(&app), vec!["main".to_string()]);
 
     run(repo.path(), &["branch", "later"]);
-    app.handle_key(key('g'));
+    driver.press(&mut app, key('g'));
 
     assert_eq!(
         ref_names(&app),
@@ -383,8 +391,10 @@ fn each_remote_gets_its_own_section() {
     run(repo.path(), &["push", "-q", "origin", "main"]);
 
     let mut app = new_app(repo.path());
-    app.handle_key(key('y'));
-    app.handle_key(key('y'));
+
+    let mut driver = new_driver(repo.path());
+    driver.press(&mut app, key('y'));
+    driver.press(&mut app, key('y'));
 
     assert_eq!(
         section_titles(&app),
@@ -413,8 +423,10 @@ fn tab_on_a_ref_reveals_its_cherry_commits() {
     run(repo.path(), &["checkout", "-q", "main"]);
 
     let mut app = new_app(repo.path());
-    app.handle_key(key('y'));
-    app.handle_key(key('y'));
+
+    let mut driver = new_driver(repo.path());
+    driver.press(&mut app, key('y'));
+    driver.press(&mut app, key('y'));
     assert_eq!(
         cherry_summaries(&app),
         Vec::<String>::new(),
@@ -422,9 +434,9 @@ fn tab_on_a_ref_reveals_its_cherry_commits() {
     );
 
     // n onto `main`, n again onto `topic`, then TAB.
-    app.handle_key(key('n'));
-    app.handle_key(key('n'));
-    app.handle_key(Key::new(wagit_app::KeyCode::Tab));
+    driver.press(&mut app, key('n'));
+    driver.press(&mut app, key('n'));
+    driver.press(&mut app, Key::new(wagit_app::KeyCode::Tab));
 
     assert_eq!(
         cherry_summaries(&app),
@@ -433,7 +445,7 @@ fn tab_on_a_ref_reveals_its_cherry_commits() {
     );
 
     // And `TAB` again folds it away - the rows go, the cache stays.
-    app.handle_key(Key::new(wagit_app::KeyCode::Tab));
+    driver.press(&mut app, Key::new(wagit_app::KeyCode::Tab));
     assert_eq!(cherry_summaries(&app), Vec::<String>::new());
 }
 
@@ -449,17 +461,19 @@ fn a_cherry_row_is_a_navigable_commit() {
     run(repo.path(), &["checkout", "-q", "main"]);
 
     let mut app = new_app(repo.path());
-    app.handle_key(key('y'));
-    app.handle_key(key('y'));
-    app.handle_key(key('n'));
-    app.handle_key(key('n'));
-    app.handle_key(Key::new(wagit_app::KeyCode::Tab));
+
+    let mut driver = new_driver(repo.path());
+    driver.press(&mut app, key('y'));
+    driver.press(&mut app, key('y'));
+    driver.press(&mut app, key('n'));
+    driver.press(&mut app, key('n'));
+    driver.press(&mut app, Key::new(wagit_app::KeyCode::Tab));
 
     // `n` steps from the ref row onto its cherry.
-    app.handle_key(key('n'));
+    driver.press(&mut app, key('n'));
     assert!(matches!(app.focused_node(), Some(Node::Cherry { .. })));
 
-    app.handle_key(Key::new(wagit_app::KeyCode::Enter));
+    driver.press(&mut app, Key::new(wagit_app::KeyCode::Enter));
     let Header::Revision { sha, .. } = app.view().header else {
         panic!("RET on a cherry opens the revision buffer");
     };
@@ -474,12 +488,13 @@ fn tab_on_the_detached_head_row_does_nothing() {
     let repo = init_repo();
     run(repo.path(), &["checkout", "-q", "--detach", "HEAD"]);
     let mut app = new_app(repo.path());
-    app.handle_key(key('y'));
-    app.handle_key(key('y'));
-    app.handle_key(key('n'));
+    let mut driver = new_driver(repo.path());
+    driver.press(&mut app, key('y'));
+    driver.press(&mut app, key('y'));
+    driver.press(&mut app, key('n'));
 
     let before = app.nodes().len();
-    app.handle_key(Key::new(wagit_app::KeyCode::Tab));
+    driver.press(&mut app, Key::new(wagit_app::KeyCode::Tab));
     assert_eq!(app.nodes().len(), before);
 }
 
@@ -497,8 +512,10 @@ fn the_merged_switch_filters_the_listing() {
     run(repo.path(), &["checkout", "-q", "main"]);
 
     let mut app = new_app(repo.path());
-    app.handle_key(key('y'));
-    app.handle_key(key('y'));
+
+    let mut driver = new_driver(repo.path());
+    driver.press(&mut app, key('y'));
+    driver.press(&mut app, key('y'));
     assert_eq!(
         ref_names(&app),
         vec![
@@ -508,10 +525,10 @@ fn the_merged_switch_filters_the_listing() {
         ]
     );
 
-    app.handle_key(key('y'));
-    app.handle_key(key('-'));
-    app.handle_key(key('m'));
-    app.handle_key(key('y'));
+    driver.press(&mut app, key('y'));
+    driver.press(&mut app, key('-'));
+    driver.press(&mut app, key('m'));
+    driver.press(&mut app, key('y'));
 
     assert_eq!(
         ref_names(&app),
@@ -520,12 +537,12 @@ fn the_merged_switch_filters_the_listing() {
     );
 
     // And `-n` is its complement.
-    app.handle_key(key('y'));
-    app.handle_key(key('-'));
-    app.handle_key(key('m'));
-    app.handle_key(key('-'));
-    app.handle_key(key('n'));
-    app.handle_key(key('y'));
+    driver.press(&mut app, key('y'));
+    driver.press(&mut app, key('-'));
+    driver.press(&mut app, key('m'));
+    driver.press(&mut app, key('-'));
+    driver.press(&mut app, key('n'));
+    driver.press(&mut app, key('y'));
     assert_eq!(ref_names(&app), vec!["ahead".to_string()]);
 }
 
@@ -537,21 +554,22 @@ fn the_merged_switch_filters_the_listing() {
 fn the_popup_reopens_holding_the_buffers_own_arguments() {
     let repo = init_repo();
     let mut app = new_app(repo.path());
-    app.handle_key(key('y'));
-    app.handle_key(key('-'));
-    app.handle_key(key('m'));
-    app.handle_key(key('y'));
+    let mut driver = new_driver(repo.path());
+    driver.press(&mut app, key('y'));
+    driver.press(&mut app, key('-'));
+    driver.press(&mut app, key('m'));
+    driver.press(&mut app, key('y'));
 
-    app.handle_key(key('y'));
+    driver.press(&mut app, key('y'));
     assert!(
         switch_is_on(&app, "-m"),
         "reopened over the refs buffer, `-m` is still set"
     );
 
     // Back to status, and the popup opens clean again.
-    app.handle_key(Key::new(wagit_app::KeyCode::Esc));
-    app.handle_key(key('q'));
-    app.handle_key(key('y'));
+    driver.press(&mut app, Key::new(wagit_app::KeyCode::Esc));
+    driver.press(&mut app, key('q'));
+    driver.press(&mut app, key('y'));
     assert!(!switch_is_on(&app, "-m"));
 }
 
@@ -589,22 +607,24 @@ fn the_sort_switch_reorders_the_listing_by_commit_date() {
     run(repo.path(), &["checkout", "-q", "main"]);
 
     let mut app = new_app(repo.path());
-    app.handle_key(key('y'));
-    app.handle_key(key('y'));
+
+    let mut driver = new_driver(repo.path());
+    driver.press(&mut app, key('y'));
+    driver.press(&mut app, key('y'));
     assert_eq!(
         ref_names(&app),
         vec!["alpha".to_string(), "main".to_string(), "zulu".to_string()],
         "refname order is for-each-ref's own default"
     );
 
-    app.handle_key(key('y'));
-    app.handle_key(key('-'));
-    app.handle_key(key('s'));
+    driver.press(&mut app, key('y'));
+    driver.press(&mut app, key('-'));
+    driver.press(&mut app, key('s'));
     for c in "authordate".chars() {
-        app.handle_key(key(c));
+        driver.press(&mut app, key(c));
     }
-    app.handle_key(Key::new(wagit_app::KeyCode::Enter));
-    app.handle_key(key('y'));
+    driver.press(&mut app, Key::new(wagit_app::KeyCode::Enter));
+    driver.press(&mut app, key('y'));
 
     // Cross-checked against `git for-each-ref --sort=authordate` on the
     // same shape: zulu 2020, alpha 2021, then main - whose initial commit
@@ -615,22 +635,146 @@ fn the_sort_switch_reorders_the_listing_by_commit_date() {
         "oldest author date first"
     );
 
-    // The editor reopens *prefilled* with the value already set, as
-    // transient does - so switching to the descending key means clearing
-    // it first rather than typing over it.
-    app.handle_key(key('y'));
-    app.handle_key(key('-'));
-    app.handle_key(key('s'));
-    for _ in 0.."authordate".len() {
-        app.handle_key(Key::new(wagit_app::KeyCode::Backspace));
-    }
+    // A set value option unsets on the first press with no editor
+    // (`transient-infix-read`'s own "invoked twice" rule) - so switching to
+    // the descending key takes a second press, which reads into an empty
+    // prompt rather than one prefilled with the old value.
+    driver.press(&mut app, key('y'));
+    driver.press(&mut app, key('-'));
+    driver.press(&mut app, key('s'));
+    driver.press(&mut app, key('-'));
+    driver.press(&mut app, key('s'));
     for c in "-authordate".chars() {
-        app.handle_key(key(c));
+        driver.press(&mut app, key(c));
     }
-    app.handle_key(Key::new(wagit_app::KeyCode::Enter));
-    app.handle_key(key('y'));
+    driver.press(&mut app, Key::new(wagit_app::KeyCode::Enter));
+    driver.press(&mut app, key('y'));
     assert_eq!(
         ref_names(&app),
         vec!["main".to_string(), "alpha".to_string(), "zulu".to_string()]
+    );
+}
+
+/// `C-y` is `magit-refs-set-show-commit-count` bound directly in
+/// `magit-refs-mode-map` (magit-refs.el:286) - a second *binding* of a
+/// command wagit already had, not new behaviour.
+///
+/// **`C-y` and `y` are different keys, and the probe says magit treats
+/// them so**: `y` is `magit-show-refs` in every buffer (from
+/// `magit-mode-map`), and `C-y` is this command in the refs buffer and
+/// Emacs' own `yank` everywhere else. #123's note applies - a dropped
+/// modifier is "a different key wearing another one's binding", and here
+/// the other key opens a whole popup.
+#[test]
+fn ctrl_y_in_the_refs_buffer_asks_the_same_question_as_the_popups_r_row() {
+    let repo = init_repo();
+    run(repo.path(), &["checkout", "-q", "-b", "topic"]);
+    run(
+        repo.path(),
+        &["commit", "-q", "--allow-empty", "-m", "on topic"],
+    );
+    run(repo.path(), &["checkout", "-q", "main"]);
+    let mut app = new_app(repo.path());
+    let mut driver = new_driver(repo.path());
+    driver.press(&mut app, key('y'));
+    driver.press(&mut app, key('y'));
+
+    driver.press(&mut app, Key::ctrl(wagit_app::KeyCode::Char('y')));
+
+    let Some(ModalView::Confirm { prompt }) = app.view().modal else {
+        panic!("`C-y` did not ask");
+    };
+    assert_eq!(
+        prompt,
+        "Show commit counts for [a]ll refs, [b]ranches only, [n]othing"
+    );
+
+    // **And the answer lands the same way the row's does.** Asking the
+    // same question is structural - both build one `Modal::choose_tagged`
+    // - so on its own it says nothing about what the answer then does.
+    // The answers are routed by *tag* through `prompt_confirm`'s flat
+    // table, which cannot tell what opened the question; driving one
+    // through is what makes that observable rather than merely true.
+    driver.press(&mut app, key('b'));
+
+    assert!(
+        app.view().modal.is_none(),
+        "answered, and nothing left open"
+    );
+    assert_eq!(
+        focus_cells(&app),
+        vec![
+            ("main".to_string(), "marked".to_string()),
+            ("topic".to_string(), "1/0".to_string()),
+        ],
+        "counts on, exactly as `y r b` turns them on"
+    );
+}
+
+/// `:if-derived 'magit-refs-mode` sits on the suffix, and the binding is
+/// in that mode's own map - which nothing else parents off, checked rather
+/// than assumed (the lesson of the inheritance ticket filed alongside this
+/// one). So `C-y` is inert everywhere else, where magit leaves it as
+/// Emacs' `yank` and wagit has no kill ring to offer.
+///
+/// **Pressed over a *parked* refs buffer too**, which is the case that
+/// tells the right gate from a plausible wrong one. `bury` sets `active`
+/// back to `Status` and leaves `self.refs` `Some`, so a gate written
+/// `if self.refs.is_none()` passes a session that never opened the buffer
+/// and still asks here - then re-reads and mutates a buffer nobody is
+/// looking at. Same shape as `diff_dwim_query` answering from a parked
+/// diff buffer, which this repo has already paid for once.
+#[test]
+fn ctrl_y_is_inert_outside_the_refs_buffer() {
+    let repo = init_repo();
+    let mut app = new_app(repo.path());
+    let mut driver = new_driver(repo.path());
+
+    // Never opened at all.
+    driver.press(&mut app, Key::ctrl(wagit_app::KeyCode::Char('y')));
+    assert!(
+        app.view().modal.is_none(),
+        "nothing asked in the status buffer"
+    );
+
+    // Opened, then buried - still `Some`, still not showing.
+    driver.press(&mut app, key('y'));
+    driver.press(&mut app, key('y'));
+    driver.press(&mut app, key('q'));
+    assert!(header(&app).is_none(), "buried back to the status buffer");
+
+    driver.press(&mut app, Key::ctrl(wagit_app::KeyCode::Char('y')));
+    assert!(
+        app.view().modal.is_none(),
+        "and nothing asked over the parked buffer either"
+    );
+}
+
+/// **`y` still opens the show-refs popup, in the refs buffer too.**
+///
+/// This is `C-y`'s other half, and it is not hypothetical. wagit's keymap
+/// is one flat insertion-ordered map and `resolve_action` returns the
+/// *first* entry matching a key - `refs_set_commit_count` is inserted
+/// before `show_refs_popup`, so a `C-y` that lost its modifier would not
+/// merely fail: it would resolve `y` to the verbosity question and take
+/// `magit-show-refs`' key away everywhere.
+///
+/// Mutation-confirmed: binding this action to `"y"` breaks both this and
+/// every test that reaches the refs buffer at all, which is what makes
+/// #123's "a dropped modifier is a different key wearing another one's
+/// binding" concrete here rather than a maxim.
+#[test]
+fn plain_y_still_opens_the_show_refs_popup_inside_the_refs_buffer() {
+    let repo = init_repo();
+    let mut app = new_app(repo.path());
+    let mut driver = new_driver(repo.path());
+    driver.press(&mut app, key('y'));
+    driver.press(&mut app, key('y'));
+
+    driver.press(&mut app, key('y'));
+
+    assert!(
+        matches!(app.view().modal, Some(ModalView::Transient { .. })),
+        "`y` opened a transient, not the verbosity confirmation"
     );
 }

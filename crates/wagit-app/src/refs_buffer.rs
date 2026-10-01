@@ -61,6 +61,11 @@ pub struct RefsBuffer {
     /// reason: `git cherry` is a comparison per ref, not something to redo
     /// on every frame.
     pub cherries: HashMap<String, Vec<CherryCommit>>,
+    /// `magit--right-margin-config` for this buffer.
+    ///
+    /// `magit-refs-margin`, whose `INIT` ships **nil** - the one margin of
+    /// the seven that starts hidden, so `L` is how you get one here.
+    pub margin: crate::margin::MarginState,
     pub outline: Outline,
 }
 
@@ -72,6 +77,7 @@ impl RefsBuffer {
             args,
             listing,
             cherries: HashMap::new(),
+            margin: crate::margin::MarginState::refs(),
             outline: Outline::empty(),
         };
         buffer.rebuild();
@@ -261,6 +267,7 @@ pub fn build_refs_nodes(
                     width,
                     name.chars().count() + ahead.chars().count() + behind.chars().count(),
                 ),
+                margin: local.margin.clone(),
             };
             ref_rows(row, &id, fold.expanded_refs.contains(&id), cherries)
         }),
@@ -308,6 +315,7 @@ pub fn build_refs_nodes(
                     sha: branch.tip.clone(),
                     pad: pad_for(width, branch.name.chars().count()),
                     name: branch.name.clone(),
+                    margin: branch.margin.clone(),
                 };
                 ref_rows(row, &id, fold.expanded_refs.contains(&id), cherries)
             }),
@@ -337,6 +345,7 @@ pub fn build_refs_nodes(
                     sha: tag.tip.clone(),
                     pad: pad_for(width, tag.name.chars().count()),
                     name: tag.name.clone(),
+                    margin: tag.margin.clone(),
                 };
                 ref_rows(row, &id, fold.expanded_refs.contains(&id), cherries)
             }),
@@ -381,6 +390,7 @@ mod tests {
             summary: format!("{name} tip"),
             tip: format!("{name}-sha"),
             focus_count: None,
+            margin: None,
         }
     }
 
@@ -461,6 +471,7 @@ mod tests {
                     summary: "tip".into(),
                     tip: "remote-sha".into(),
                     focus_count: None,
+                    margin: None,
                 }],
             }],
             tags: vec![TagRef {
@@ -468,6 +479,7 @@ mod tests {
                 message: "release".into(),
                 tip: "tag-sha".into(),
                 focus_count: None,
+                margin: None,
             }],
         };
         assert_eq!(
@@ -489,6 +501,7 @@ mod tests {
                 message: "release".into(),
                 tip: "tag-sha".into(),
                 focus_count: None,
+                margin: None,
             }],
             ..RefListing::default()
         };
@@ -563,6 +576,7 @@ mod tests {
                 summary: "tip".into(),
                 tip: "remote-sha".into(),
                 focus_count: None,
+                margin: None,
             }],
         };
         let listing = RefListing {

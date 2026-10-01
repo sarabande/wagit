@@ -19,8 +19,8 @@ impl FileOps for Repository {
     fn discard_file(&self, path: &str, untracked: bool) -> Result<(), GitError> {
         crate::commands::discard_file(self.workdir(), path, untracked)
     }
-    fn untrack_file(&self, path: &str) -> Result<(), GitError> {
-        crate::commands::untrack_file(self.workdir(), path)
+    fn untrack_files(&self, paths: &[&str], force: bool) -> Result<(), GitError> {
+        crate::commands::untrack_files(self.workdir(), paths, force)
     }
     fn rename_file(&self, from: &str, to: &str) -> Result<(), GitError> {
         crate::commands::rename_file(self.workdir(), from, to)

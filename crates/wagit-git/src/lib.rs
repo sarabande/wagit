@@ -5,10 +5,14 @@ pub mod diff;
 mod gitignore;
 mod graph;
 pub mod log;
+mod log_diff;
+pub mod merge_preview;
 mod refs;
 mod revision;
 mod service;
+pub mod shortstat;
 pub mod show_refs;
+mod signature;
 pub mod stash;
 pub mod status;
 pub mod worktree;
@@ -32,12 +36,27 @@ pub struct Repository {
 }
 
 impl Repository {
-    /// Fails on a path that isn't a repository, and on a bare one - wagit
-    /// is a working-tree UI, and `status`'s unstaged diffs read the "new"
-    /// side straight off disk, so a repo with no worktree would render
-    /// every tracked file as emptied rather than erroring.
+    /// Fails on a path that isn't inside a repository, and on a bare one -
+    /// wagit is a working-tree UI, and `status`'s unstaged diffs read the
+    /// "new" side straight off disk, so a repo with no worktree would
+    /// render every tracked file as emptied rather than erroring.
+    ///
+    /// `gix::discover` rather than `gix::open`: the latter requires `path`
+    /// to be the worktree root exactly (per its own doc, "possibly
+    /// expanding path to path/.git if path is a work tree dir" - no
+    /// upward search), where every real `git` subcommand resolves the
+    /// toplevel from wherever it's run. `path` is only ever the starting
+    /// point for the search - `workdir` below, resolved from what gix
+    /// actually found, is what every read in this crate keys off.
+    ///
+    /// `discover` also applies gix's default trust/ownership checks
+    /// (`safe.directory`'s equivalent) that `open` skips - a real
+    /// behavioral difference, in the direction real `git` already
+    /// behaves, so a repository owned by another user that `open` used to
+    /// accept can now be refused. Worth knowing before chasing a report of
+    /// wagit newly declining a repository it used to open.
     pub fn open(path: &Path) -> Result<Self, GitError> {
-        let inner = gix::open(path).map_err(open_err)?;
+        let inner = gix::discover(path).map_err(discover_err)?;
         let workdir = inner
             .workdir()
             .ok_or_else(|| {
@@ -91,11 +110,11 @@ pub fn wrap<E: std::error::Error + Send + Sync + 'static>(e: E) -> GitError {
     GitError::Object(e.to_string())
 }
 
-/// `gix::open`'s error, which the domain models separately from general
-/// object-access failures. A named helper rather than a `From` impl: both
-/// `GitError` and `gix::open::Error` are foreign to this crate, so an impl
-/// here would violate the orphan rule - which is the only thing wagit-git's
-/// own parallel `GitError` enum was ever buying.
-fn open_err(e: gix::open::Error) -> GitError {
+/// `gix::discover`'s error, which the domain models separately from
+/// general object-access failures. A named helper rather than a `From`
+/// impl: both `GitError` and `gix::discover::Error` are foreign to this
+/// crate, so an impl here would violate the orphan rule - which is the
+/// only thing wagit-git's own parallel `GitError` enum was ever buying.
+fn discover_err(e: gix::discover::Error) -> GitError {
     GitError::Open(e.to_string())
 }

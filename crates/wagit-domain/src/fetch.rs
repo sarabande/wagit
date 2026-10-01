@@ -53,26 +53,22 @@ pub fn fetch_other<S: SyncOps + ?Sized>(
     fetch_with(service, switches, FetchTarget::Explicit(remote))
 }
 
+/// `o`/`r`: one ref from a remote the user named. Magit has two commands
+/// here - `magit-fetch-branch` and `magit-fetch-refspec` - but one
+/// `magit-git-fetch` call between them: what differs is the reader (a
+/// branch name relative to the remote, against a whole refspec completed
+/// over `git ls-remote`), which is the popup's business, not the use
+/// case's.
+pub fn fetch_ref<S: SyncOps + ?Sized>(
+    service: &S,
+    remote: &str,
+    refspec: &str,
+    switches: Switches,
+) -> Result<(), GitError> {
+    fetch_with(service, switches, FetchTarget::Ref { remote, refspec })
+}
+
 /// `a`: fetch from every remote.
 pub fn fetch_all<S: SyncOps + ?Sized>(service: &S, switches: Switches) -> Result<(), GitError> {
     fetch_with(service, switches, FetchTarget::AllRemotes)
-}
-
-/// The pull popup's own *Fetch from* rows (`f` remotes, `F` remotes and
-/// prune). Magit puts these there so a pull popup can be used to look
-/// before you leap; `prune` is forced on for `F` regardless of the `-p`
-/// switch, since that is what the row says it does.
-pub fn fetch_all_pruning<S: SyncOps + ?Sized>(
-    service: &S,
-    switches: Switches,
-    prune: bool,
-) -> Result<(), GitError> {
-    fetch_with(
-        service,
-        Switches {
-            prune: switches.prune || prune,
-            ..switches
-        },
-        FetchTarget::AllRemotes,
-    )
 }

@@ -26,7 +26,9 @@ fn a_command_is_recorded_with_its_exit_code_and_output() {
     // Something that fails, with git having plenty to say about it.
     let _ = service.push(&wagit_domain::service::PushOptions {
         force_with_lease: false,
+        force: false,
         no_verify: false,
+        dry_run: false,
         tags: false,
         follow_tags: false,
         target: wagit_domain::service::PushTarget::Configured,
@@ -70,9 +72,20 @@ fn read_only_probes_are_not_recorded() {
     let repo = init_repo();
     let service = Repository::open(repo.path()).expect("open repo");
 
-    service.describe_tags();
+    // The status header's tag line's `describe` reads. **Not** the
+    // `rev-list` that counts the distance to a next tag: this fixture has
+    // no tags, so `describe --long --tags` fails and that branch never
+    // runs. `tags_header.rs`'s own probe test uses a between-two-tags
+    // fixture for exactly that reason and says so.
+    service.status().expect("status");
     service.list_branches_by_recency().expect("list branches");
     service.list_remotes().expect("list remotes");
+    // `magit-get-tracked` reads every `remote.*.fetch` through
+    // `magit-git-lines`, which never reaches magit's process buffer.
+    // Without `("config", "--list")` in `READ_ONLY_FORMS`, every `P o`
+    // dumped the whole local config directly above the `git push` you
+    // opened `$` to read.
+    service.fetch_refspecs();
 
     let log = service.process_log();
     assert!(
@@ -85,6 +98,11 @@ fn read_only_probes_are_not_recorded() {
     );
     assert!(
         log.iter().all(|e| !e.command.contains("git remote")),
+        "{log:?}"
+    );
+    assert!(
+        log.iter()
+            .all(|e| !e.command.contains("config --local --list")),
         "{log:?}"
     );
 }

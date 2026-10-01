@@ -23,6 +23,11 @@ pub struct CherryBuffer {
     /// magit's `magit-buffer-refname` and `magit-buffer-cherry-upstream`,
     /// which are the query as much as the header.
     pub listing: CherryListing,
+    /// `magit--right-margin-config` for this buffer.
+    ///
+    /// `magit-cherry-margin`, `(t age ... t 18)` - the only non-log buffer
+    /// that shows the author.
+    pub margin: crate::margin::MarginState,
     pub outline: Outline,
 }
 
@@ -30,6 +35,7 @@ impl CherryBuffer {
     pub fn open(listing: CherryListing) -> Self {
         let mut buffer = CherryBuffer {
             listing,
+            margin: crate::margin::MarginState::cherry(),
             outline: Outline::empty(),
         };
         buffer.rebuild();
@@ -38,7 +44,9 @@ impl CherryBuffer {
     }
 
     pub fn rebuild(&mut self) {
-        let CherryBuffer { listing, outline } = self;
+        let CherryBuffer {
+            listing, outline, ..
+        } = self;
         outline.rebuild(&Context::Cherry { listing });
     }
 }

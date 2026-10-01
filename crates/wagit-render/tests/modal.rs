@@ -10,25 +10,13 @@
 
 mod support;
 
-use support::{init_repo, run};
+use support::{TestDriver, init_repo, new_driver, run};
 use wagit_app::App;
 use wagit_app::{Key, KeyCode};
 use wagit_domain::service::prelude::*;
 use wagit_git::Repository;
 use wagit_view::ModalView;
 use wagit_view::node::Node;
-
-/// A keypress plus the part the event loop plays afterwards: a popup row
-/// comes back as work to do, and something has to dispatch it and hand the
-/// result back. A no-op when the key produced no work.
-fn press(app: &mut App, repo: &std::path::Path, key: Key) {
-    app.handle_key(key);
-    while let Some((job, label)) = app.take_job() {
-        let service: Box<dyn GitService> = Box::new(Repository::open(repo).expect("open repo"));
-        let result = job(service.as_ref());
-        app.job_finished(label, result);
-    }
-}
 
 fn new_app(repo_path: &std::path::Path) -> App {
     let service: Box<dyn GitService> = Box::new(Repository::open(repo_path).expect("open repo"));
@@ -55,9 +43,9 @@ fn stash_count(repo: &std::path::Path) -> usize {
         .count()
 }
 
-fn type_message(app: &mut App, message: &str) {
+fn type_message(driver: &mut TestDriver, app: &mut App, message: &str) {
     for c in message.chars() {
-        app.handle_key(key(c));
+        driver.press(app, key(c));
     }
 }
 
@@ -73,7 +61,7 @@ fn modal_of(app: &App) -> ModalView<'_> {
 /// renders its diff with the same faces as the status buffer; these tests
 /// assert on text, so flatten each line's spans back to a `String`.
 fn lines(app: &App) -> Vec<String> {
-    wagit_render::modal_view::lines(&modal_of(app), &wagit_render::theme::default_theme())
+    wagit_render::modal_view::lines(&modal_of(app), &wagit_render::theme::default_theme(), 40)
         .expect("this modal renders as lines")
         .iter()
         .map(|line| {
@@ -122,20 +110,22 @@ fn branch_transient_b_is_a_picker_that_lists_and_filters_branches() {
     run(repo.path(), &["branch", "feature-two"]);
 
     let mut app = new_app(repo.path());
+
+    let mut driver = new_driver(repo.path());
     app.open_branch_transient();
-    press(&mut app, repo.path(), key('b'));
+    driver.press(&mut app, key('b'));
     let l = lines(&app);
     assert!(l.iter().any(|l| l.contains("feature-one")));
     assert!(l.iter().any(|l| l.contains("feature-two")));
     assert!(l.iter().any(|l| l.contains("main")));
 
-    type_message(&mut app, "feature-t");
+    type_message(&mut driver, &mut app, "feature-t");
     let l = lines(&app);
     assert!(l.iter().any(|l| l.contains("feature-two")));
     assert!(!l.iter().any(|l| l.contains("feature-one")));
     assert!(!l.iter().any(|l| l.contains("main")));
 
-    press(&mut app, repo.path(), key_code(KeyCode::Enter));
+    driver.press(&mut app, key_code(KeyCode::Enter));
     assert!(app.view().modal.is_none());
     assert_eq!(current_branch(repo.path()), "feature-two");
 }
@@ -146,16 +136,18 @@ fn branch_transient_b_falls_back_to_typed_text_when_nothing_matches() {
     run(repo.path(), &["tag", "v1"]);
 
     let mut app = new_app(repo.path());
+
+    let mut driver = new_driver(repo.path());
     app.open_branch_transient();
-    press(&mut app, repo.path(), key('b'));
-    type_message(&mut app, "v1"); // a tag, not a branch - absent from the picker's candidate list
+    driver.press(&mut app, key('b'));
+    type_message(&mut driver, &mut app, "v1"); // a tag, not a branch - absent from the picker's candidate list
     let l = lines(&app);
     assert!(
         !l.iter()
             .any(|line| line.starts_with('>') || line.starts_with("  main"))
     );
 
-    press(&mut app, repo.path(), key_code(KeyCode::Enter));
+    driver.press(&mut app, key_code(KeyCode::Enter));
 
     assert!(app.view().modal.is_none());
     assert_eq!(current_branch(repo.path()), ""); // detached HEAD at the tag
@@ -176,8 +168,10 @@ fn stash_transient_z_prompts_for_a_message_and_creates_a_stash() {
     std::fs::write(repo.path().join("committed.txt"), "line1\nCHANGED\nline3\n").unwrap();
 
     let mut app = new_app(repo.path());
+
+    let mut driver = new_driver(repo.path());
     app.open_stash_transient();
-    press(&mut app, repo.path(), key('z'));
+    driver.press(&mut app, key('z'));
 
     // The switch/action grid gives way to the input step.
     assert!(
@@ -186,8 +180,8 @@ fn stash_transient_z_prompts_for_a_message_and_creates_a_stash() {
         lines(&app)
     );
 
-    type_message(&mut app, "from the popup");
-    press(&mut app, repo.path(), key_code(KeyCode::Enter));
+    type_message(&mut driver, &mut app, "from the popup");
+    driver.press(&mut app, key_code(KeyCode::Enter));
 
     assert!(
         app.view().modal.is_none(),
@@ -211,6 +205,8 @@ fn stash_transient_drop_asks_first_and_names_the_stash() {
     run(repo.path(), &["stash", "push", "-m", "my stash"]);
 
     let mut app = new_app(repo.path());
+
+    let mut driver = new_driver(repo.path());
     let stashes_header = (0..app.nodes().len())
         .find(|&i| matches!(app.nodes()[i], Node::SectionHeader { .. }))
         .unwrap();
@@ -222,7 +218,7 @@ fn stash_transient_drop_asks_first_and_names_the_stash() {
     app.select(stash_row);
 
     app.open_stash_transient();
-    press(&mut app, repo.path(), key('k'));
+    driver.press(&mut app, key('k'));
 
     let prompt = lines(&app).join(" ");
     assert!(
@@ -235,7 +231,7 @@ fn stash_transient_drop_asks_first_and_names_the_stash() {
         "nothing dropped until answered"
     );
 
-    press(&mut app, repo.path(), key('y'));
+    driver.press(&mut app, key('y'));
     assert!(app.view().modal.is_none());
     assert_eq!(stash_count(repo.path()), 0, "and now it is gone");
 }
@@ -250,8 +246,10 @@ fn amend_opens_with_heads_existing_message() {
     run(repo.path(), &["add", "committed.txt"]);
 
     let mut app = new_app(repo.path());
+
+    let mut driver = new_driver(repo.path());
     app.open_commit_transient();
-    press(&mut app, repo.path(), key('a'));
+    driver.press(&mut app, key('a'));
 
     assert!(
         lines(&app).iter().any(|l| l == "initial commit"),
@@ -260,7 +258,7 @@ fn amend_opens_with_heads_existing_message() {
     );
 
     // Accepting it unchanged now amends instead of aborting.
-    press(&mut app, repo.path(), key_code(KeyCode::Enter));
+    driver.press(&mut app, key_code(KeyCode::Enter));
     assert!(
         app.view().modal.is_none(),
         "no error: {:?}",
@@ -278,11 +276,104 @@ fn amend_opens_with_heads_existing_message() {
 fn reword_also_opens_with_the_existing_message() {
     let repo = init_repo();
     let mut app = new_app(repo.path());
+    let mut driver = new_driver(repo.path());
     app.open_commit_transient();
-    press(&mut app, repo.path(), key('w'));
+    driver.press(&mut app, key('w'));
     assert!(
         lines(&app).iter().any(|l| l == "initial commit"),
         "prefilled: {:?}",
         lines(&app)
+    );
+}
+
+/// `K` over a region renders `magit-confirm`'s **multi-line** prompt: the
+/// files one per line, a blank line, then the count question
+/// (magit-base.el:889). `modal_view::lines` had been folding a whole
+/// `Confirm` prompt into a single `Line`, which drew the embedded
+/// newlines rather than breaking on them (#128).
+///
+/// **Not the first prompt of this shape**, though #128 said so:
+/// `dispatch::rebase`'s published/amend asserts have built it since #59
+/// and rendered wrongly all along - see the test below, which is the
+/// regression that bug never had.
+#[test]
+fn a_region_confirmation_renders_one_line_per_file() {
+    let repo = init_repo();
+    for name in ["a.txt", "b.txt"] {
+        std::fs::write(repo.path().join(name), "x\n").unwrap();
+    }
+    run(repo.path(), &["add", "-A"]);
+    run(repo.path(), &["commit", "-q", "-m", "two"]);
+    for name in ["a.txt", "b.txt"] {
+        std::fs::write(repo.path().join(name), "y\n").unwrap();
+    }
+
+    let mut app = new_app(repo.path());
+    let mut driver = new_driver(repo.path());
+    let row = |app: &App, path: &str| {
+        (0..app.nodes().len())
+            .find(|&i| matches!(&app.nodes()[i], Node::File { path: p, .. } if p == path))
+            .unwrap_or_else(|| panic!("no File row for {path}"))
+    };
+
+    app.select(row(&app, "a.txt"));
+    driver.press(&mut app, Key::ctrl(KeyCode::Char(' ')));
+    app.select(row(&app, "b.txt"));
+    driver.press(&mut app, key('K'));
+
+    assert_eq!(
+        lines(&app),
+        vec![
+            "a.txt".to_string(),
+            "b.txt".to_string(),
+            String::new(),
+            "Untrack 2 files? (y or n)".to_string(),
+        ],
+        "one line per file, magit's blank separator, then the question"
+    );
+}
+
+/// The regression the pre-existing bug never had.
+///
+/// `dispatch::rebase`'s `published_prompt` and `amend_prompt` have built
+/// `branches.join("\n") + "\n\n" + question` since #59 - magit's
+/// `magit-confirm` shape for several items - and a `Confirm` was rendered
+/// as **one** `Line`, so those newlines were drawn rather than broken on.
+/// #128 fixed it as a side effect of needing the same shape for `K` and
+/// claimed to be the first user of it; it was the third.
+///
+/// Driven through `modal_view::lines` directly rather than through a
+/// rebase: the bug is in the renderer, and staging a rebase over commits
+/// published to several branches would test `published_prompt`'s wording
+/// instead, which is not what broke.
+#[test]
+fn a_confirm_prompt_breaks_on_its_own_newlines() {
+    let prompt = "origin/main\norigin/release\n\n\
+                  Some of these commits have already been published to 2 \
+                  public branches. Do you really want to modify them?";
+    let modal = ModalView::Confirm {
+        prompt: std::borrow::Cow::Borrowed(prompt),
+    };
+
+    let rendered: Vec<String> =
+        wagit_render::modal_view::lines(&modal, &wagit_render::theme::default_theme(), 60)
+            .expect("a confirmation renders as lines")
+            .iter()
+            .map(|line| {
+                line.spans
+                    .iter()
+                    .map(|span| span.content.as_ref())
+                    .collect::<String>()
+            })
+            .collect();
+
+    assert_eq!(rendered.len(), 4, "two branches, a blank, the question");
+    assert_eq!(rendered[0], "origin/main");
+    assert_eq!(rendered[1], "origin/release");
+    assert_eq!(rendered[2], "", "magit's blank separator survives");
+    assert!(rendered[3].starts_with("Some of these commits"));
+    assert!(
+        rendered.iter().all(|line| !line.contains('\n')),
+        "no line still carries a newline of its own: {rendered:?}"
     );
 }

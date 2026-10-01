@@ -2980,6 +2980,7 @@ version = "0.1.0"
 dependencies = [
  "crossterm 0.29.0",
  "ratatui",
+ "tempfile",
  "wagit-app",
  "wagit-domain",
  "wagit-git",
@@ -3023,10 +3024,12 @@ version = "0.1.0"
 dependencies = [
  "imara-diff",
  "indexmap",
+ "jiff",
  "ratatui",
  "serde",
  "tempfile",
  "toml",
+ "unicode-width",
  "wagit-app",
  "wagit-domain",
  "wagit-git",

@@ -12,4 +12,7 @@ impl BisectOps for Repository {
     fn bisect_step(&self, step: BisectStep) -> Result<(), GitError> {
         crate::commands::bisect_step(self.workdir(), step)
     }
+    fn bisect_run(&self, cmdline: &str) -> Result<(), GitError> {
+        crate::commands::bisect_run(self.workdir(), cmdline)
+    }
 }

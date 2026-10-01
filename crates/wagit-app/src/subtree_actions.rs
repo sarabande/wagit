@@ -16,7 +16,7 @@
 //! and `-b` - which is why a layout dump prints those columns blank, as it
 //! does for the tag popup's `-u`.
 
-use crate::transient::{Command, Step, Switch, TransientAction};
+use crate::transient::{Command, Match, Step, Switch, TransientAction};
 use wagit_domain::GitError;
 use wagit_domain::service::prelude::*;
 use wagit_domain::types::SubtreeArgs;
@@ -94,7 +94,7 @@ pub fn args_from(options: &crate::transient::Options) -> SubtreeArgs {
 
 /// `magit-read-remote-or-url`: the remotes, plus the three url prefixes
 /// magit offers to type over.
-fn remotes_or_urls(service: &dyn GitService, _answers: &[String]) -> Vec<String> {
+fn remotes_or_urls<C>(service: &dyn GitService, _ctx: &C, _answers: &[String]) -> Vec<String> {
     let mut out = service.list_remotes().unwrap_or_default();
     out.extend([
         "https://".to_string(),
@@ -106,7 +106,7 @@ fn remotes_or_urls(service: &dyn GitService, _answers: &[String]) -> Vec<String>
 
 /// `magit-read-refspec`: every ref the chosen remote advertises, which is
 /// `git ls-remote`. The remote is the answer to the step before this one.
-fn refs_of_remote(service: &dyn GitService, answers: &[String]) -> Vec<String> {
+fn refs_of_remote<C>(service: &dyn GitService, _ctx: &C, answers: &[String]) -> Vec<String> {
     let Some(remote) = answers.last() else {
         return Vec::new();
     };
@@ -115,62 +115,69 @@ fn refs_of_remote(service: &dyn GitService, answers: &[String]) -> Vec<String> {
 
 /// The prefix step, which each row words differently and which
 /// `--prefix=` answers outright when it is set.
-const fn prefix_step(prompt: &'static str) -> Step<dyn GitService> {
+const fn prefix_step<C>(prompt: &'static str) -> Step<dyn GitService, C> {
     Step {
+        require_match: Match::Free,
         prompt,
         prompt_for: None,
         answered_by: Some("-P"),
+        answered_by_ctx: None,
         choices: None,
         items: None,
         initial: None,
     }
 }
 
-const fn text_step(prompt: &'static str) -> Step<dyn GitService> {
+const fn text_step<C>(prompt: &'static str) -> Step<dyn GitService, C> {
     Step {
+        require_match: Match::Free,
         prompt,
         prompt_for: None,
         answered_by: None,
+        answered_by_ctx: None,
         choices: None,
         items: None,
         initial: None,
     }
 }
 
-const fn picker_step(
+const fn picker_step<C>(
     prompt: &'static str,
-    items: fn(&dyn GitService, &[String]) -> Vec<String>,
-) -> Step<dyn GitService> {
+    items: crate::transient::ItemsFn<dyn GitService, C>,
+) -> Step<dyn GitService, C> {
     Step {
+        require_match: Match::NonEmpty,
         prompt,
         prompt_for: None,
         answered_by: None,
+        answered_by_ctx: None,
         choices: None,
         items: Some(items),
         initial: None,
     }
 }
 
-const ADD_STEPS: &[Step<dyn GitService>] = &[
+const ADD_STEPS: &[Step<dyn GitService, Ctx>] = &[
     prefix_step("Add subtree"),
     picker_step("From repository", remotes_or_urls),
     picker_step("Ref", refs_of_remote),
 ];
-const ADD_COMMIT_STEPS: &[Step<dyn GitService>] =
+const ADD_COMMIT_STEPS: &[Step<dyn GitService, Ctx>] =
     &[prefix_step("Add subtree"), text_step("Commit")];
-const MERGE_STEPS: &[Step<dyn GitService>] =
+const MERGE_STEPS: &[Step<dyn GitService, Ctx>] =
     &[prefix_step("Merge into subtree"), text_step("Commit")];
-const PULL_STEPS: &[Step<dyn GitService>] = &[
+const PULL_STEPS: &[Step<dyn GitService, Ctx>] = &[
     prefix_step("Pull into subtree"),
     picker_step("From repository", remotes_or_urls),
     picker_step("Ref", refs_of_remote),
 ];
-const PUSH_STEPS: &[Step<dyn GitService>] = &[
+const PUSH_STEPS: &[Step<dyn GitService, Ctx>] = &[
     prefix_step("Push subtree"),
     picker_step("To repository", remotes_or_urls),
     text_step("To reference"),
 ];
-const SPLIT_STEPS: &[Step<dyn GitService>] = &[prefix_step("Split subtree"), text_step("Commit")];
+const SPLIT_STEPS: &[Step<dyn GitService, Ctx>] =
+    &[prefix_step("Split subtree"), text_step("Commit")];
 
 /// The prefix and the row's operands, or `None` when any of them is empty.
 fn parts(answers: &[String], count: usize) -> Option<(&str, Vec<&str>)> {

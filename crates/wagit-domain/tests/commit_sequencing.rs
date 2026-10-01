@@ -6,6 +6,14 @@
 
 mod fake;
 
+/// `-n` alone, for the tests that only care about that one switch.
+fn no_verify() -> Switches<'static> {
+    Switches {
+        no_verify: true,
+        ..Switches::default()
+    }
+}
+
 use fake::{Call, Recorder};
 use wagit_domain::commit::{
     Switches, alter, amend, augment, commit, extend, fixup, instant_fixup, instant_squash, revise,
@@ -50,14 +58,26 @@ impl CommitOps for FakeService {
             allow_empty: o.allow_empty,
             reset_author: o.reset_author,
             no_verify: o.no_verify,
+            author: o.author.map(str::to_string),
+            reuse_message: o.reuse_message.map(str::to_string),
             fixup: o.fixup.map(str::to_string),
             squash: o.squash.map(str::to_string),
         });
         Ok(())
     }
+    fn commit_authors(&self) -> Result<Vec<String>, wagit_domain::GitError> {
+        Ok(Vec::new())
+    }
 }
 
 impl StatusOps for FakeService {
+    fn reflog_entries(
+        &self,
+        _refname: &str,
+        _limit: Option<usize>,
+    ) -> Result<Vec<wagit_domain::types::ReflogEntry>, wagit_domain::GitError> {
+        Ok(Vec::new())
+    }
     fn status(
         &self,
     ) -> Result<(Branch, Vec<FileEntry>, Vec<FileEntry>, Vec<FileEntry>), wagit_domain::GitError>
@@ -69,15 +89,27 @@ impl StatusOps for FakeService {
     /// `amend!`/`squash!` first line intact.
     fn recent_commits(&self, _limit: usize) -> Result<Vec<Commit>, wagit_domain::GitError> {
         Ok(vec![Commit {
+            signature: None,
             sha: "fake0000".into(),
             summary: self.head_summary.clone(),
             decoration: None,
             author: "Fake Author".into(),
             date: 0,
+            shortstat: None,
         }])
     }
-    fn log_entries(&self, _args: &LogArgs) -> Result<Vec<LogEntry>, wagit_domain::GitError> {
+    fn log_entries(
+        &self,
+        _args: &LogArgs,
+        _shortstat: bool,
+    ) -> Result<Vec<LogEntry>, wagit_domain::GitError> {
         unreachable!("not exercised by this test file")
+    }
+    fn commit_shortstats(
+        &self,
+        _revs: &[String],
+    ) -> Result<Vec<Option<wagit_domain::types::ShortStat>>, wagit_domain::GitError> {
+        { unreachable!("not exercised by this test file") }
     }
     fn unpushed_commits(&self) -> Result<Vec<Commit>, wagit_domain::GitError> {
         unreachable!("not exercised by this test file")
@@ -94,6 +126,9 @@ impl StatusOps for FakeService {
 }
 
 impl RebaseOps for FakeService {
+    fn rebase_edit_todo(&self) -> Result<(), wagit_domain::GitError> {
+        unreachable!("not exercised by this test file")
+    }
     fn rebase_autosquash(&self, target: &str) -> Result<(), wagit_domain::GitError> {
         self.recorder
             .record(Call::RebaseAutosquash(target.to_string()));
@@ -116,10 +151,32 @@ impl RebaseOps for FakeService {
     fn rebase_continue(&self) -> Result<(), wagit_domain::GitError> {
         unreachable!("not exercised by this test file")
     }
+    fn rebase_merge_orig_head(&self) -> Option<String> {
+        unreachable!("not exercised by this test file")
+    }
+    fn rebase_head_name(&self) -> Option<String> {
+        unreachable!("not exercised by this test file")
+    }
     fn rebase_skip(&self) -> Result<(), wagit_domain::GitError> {
         unreachable!("not exercised by this test file")
     }
     fn rebase_abort(&self) -> Result<(), wagit_domain::GitError> {
+        unreachable!("not exercised by this test file")
+    }
+    fn rebase_interactive(
+        &self,
+        _base: &wagit_domain::rebase::Base,
+        _o: &RebaseOptions,
+    ) -> Result<(), wagit_domain::GitError> {
+        unreachable!("not exercised by this test file")
+    }
+    fn rebase_todo(
+        &self,
+        _base: &wagit_domain::rebase::Base,
+        _action: wagit_domain::rebase::TodoAction,
+        _commit: &str,
+        _o: &RebaseOptions,
+    ) -> Result<(), wagit_domain::GitError> {
         unreachable!("not exercised by this test file")
     }
 }
@@ -134,6 +191,8 @@ fn commit_call(message: Option<&str>) -> Call {
         allow_empty: false,
         reset_author: false,
         no_verify: false,
+        author: None,
+        reuse_message: None,
         fixup: None,
         squash: None,
     }
@@ -154,6 +213,7 @@ fn commit_forwards_every_switch() {
         allow_empty: true,
         no_verify: true,
         reset_author: true,
+        ..Default::default()
     };
     commit(&service, switches, "hello").expect("commit");
     let Call::Commit {
@@ -194,7 +254,7 @@ fn extend_amends_without_reopening_the_message() {
 #[test]
 fn reword_is_message_only_and_tolerates_an_empty_diff() {
     let service = FakeService::default();
-    reword(&service, false, "new message").expect("reword");
+    reword(&service, Switches::default(), "new message").expect("reword");
     let Call::Commit {
         amend,
         only,
@@ -212,7 +272,7 @@ fn reword_is_message_only_and_tolerates_an_empty_diff() {
 #[test]
 fn amend_replaces_the_message_without_only() {
     let service = FakeService::default();
-    amend(&service, false, "new message").expect("amend");
+    amend(&service, Switches::default(), "new message").expect("amend");
     let Call::Commit {
         amend,
         only,
@@ -230,7 +290,7 @@ fn amend_replaces_the_message_without_only() {
 #[test]
 fn fixup_and_squash_target_the_named_commit_without_editing() {
     let service = FakeService::default();
-    fixup(&service, "abc123", false, false).expect("fixup");
+    fixup(&service, "abc123", Switches::default()).expect("fixup");
     let Call::Commit { fixup, no_edit, .. } = service.only_call() else {
         panic!("expected a commit call")
     };
@@ -238,7 +298,7 @@ fn fixup_and_squash_target_the_named_commit_without_editing() {
     assert!(no_edit);
 
     let service = FakeService::default();
-    squash(&service, "abc123", false, false).expect("squash");
+    squash(&service, "abc123", Switches::default()).expect("squash");
     let Call::Commit { squash, .. } = service.only_call() else {
         panic!("expected a commit call")
     };
@@ -252,7 +312,7 @@ fn fixup_and_squash_target_the_named_commit_without_editing() {
 #[test]
 fn alter_creates_an_amend_marker_then_amends_it() {
     let service = FakeService::with_head_summary("amend! target subject");
-    alter(&service, "abc123", false, "the real message").expect("alter");
+    alter(&service, "abc123", Switches::default(), "the real message").expect("alter");
 
     let calls = service.calls();
     assert_eq!(calls.len(), 2, "alter is a two-step operation: {calls:#?}");
@@ -273,7 +333,7 @@ fn alter_creates_an_amend_marker_then_amends_it() {
 #[test]
 fn revise_marks_the_target_for_a_reword() {
     let service = FakeService::with_head_summary("amend! target subject");
-    revise(&service, "abc123", false, "the real message").expect("revise");
+    revise(&service, "abc123", Switches::default(), "the real message").expect("revise");
     let Call::Commit { fixup, .. } = &service.calls()[0] else {
         panic!("expected a commit call")
     };
@@ -283,7 +343,7 @@ fn revise_marks_the_target_for_a_reword() {
 #[test]
 fn augment_marks_the_target_for_a_squash() {
     let service = FakeService::with_head_summary("squash! target subject");
-    augment(&service, "abc123", false, "the real message").expect("augment");
+    augment(&service, "abc123", Switches::default(), "the real message").expect("augment");
     let Call::Commit { squash, .. } = &service.calls()[0] else {
         panic!("expected a commit call")
     };
@@ -299,7 +359,13 @@ fn augment_marks_the_target_for_a_squash() {
 #[test]
 fn the_autosquash_marker_line_survives_the_amend() {
     let service = FakeService::with_head_summary("amend! the original subject");
-    alter(&service, "abc123", false, "my replacement message").expect("alter");
+    alter(
+        &service,
+        "abc123",
+        Switches::default(),
+        "my replacement message",
+    )
+    .expect("alter");
 
     let Call::Commit {
         message,
@@ -323,7 +389,7 @@ fn the_autosquash_marker_line_survives_the_amend() {
 #[test]
 fn instant_fixup_rebases_onto_the_same_commit_it_fixed_up() {
     let service = FakeService::default();
-    instant_fixup(&service, "abc123", false).expect("instant_fixup");
+    instant_fixup(&service, "abc123", Switches::default()).expect("instant_fixup");
 
     let calls = service.calls();
     assert_eq!(calls.len(), 2);
@@ -341,7 +407,8 @@ fn instant_fixup_rebases_onto_the_same_commit_it_fixed_up() {
 #[test]
 fn instant_squash_commits_amends_then_rebases_in_that_order() {
     let service = FakeService::with_head_summary("squash! target subject");
-    instant_squash(&service, "abc123", false, "the real message").expect("instant_squash");
+    instant_squash(&service, "abc123", Switches::default(), "the real message")
+        .expect("instant_squash");
 
     let calls = service.calls();
     assert_eq!(
@@ -359,7 +426,7 @@ fn instant_squash_commits_amends_then_rebases_in_that_order() {
 #[test]
 fn no_verify_reaches_every_action_that_takes_it() {
     let service = FakeService::with_head_summary("amend! s");
-    alter(&service, "abc123", true, "m").expect("alter");
+    alter(&service, "abc123", no_verify(), "m").expect("alter");
     for call in service.calls() {
         let Call::Commit { no_verify, .. } = call else {
             panic!("expected a commit call")
@@ -369,4 +436,228 @@ fn no_verify_reaches_every_action_that_takes_it() {
             "every step of a --no-verify action must skip hooks"
         );
     }
+}
+
+/// Magit hands `magit-commit-arguments` - the **whole** switch set - to
+/// every row of the commit popup, and `magit-commit-assert` validates
+/// rather than filters: it returns `args` untouched (or `("--")` when
+/// empty) and never removes a switch. So a row that quietly narrows the
+/// set is a row that shows a switch as on and commits without it.
+///
+/// One test over every row rather than one per row, for the reason
+/// `no_dispatch_row_is_dimmed_…` is: the interesting property is a class
+/// property, and a per-row test proves nothing about the row added next.
+#[test]
+fn every_row_forwards_every_switch_it_can_carry() {
+    // `-C` is deliberately absent here: git refuses `-C` beside `--fixup`
+    // or a message of our own, so the rows that pass one drop it by rule
+    // rather than by omission - which `reuse_message_displaces_…` covers.
+    let switches = Switches {
+        all: true,
+        allow_empty: true,
+        no_verify: true,
+        // `-R` and `-A` together are a pair git refuses outright
+        // (`--reset-author` and `--author` "does not make sense"). Set
+        // together here on purpose: the fake validates nothing, and the
+        // question this test asks is whether each *reaches* the command,
+        // not whether the pair is legal - which is magit's position too,
+        // its prefix declaring no `:incompatible`.
+        reset_author: true,
+        author: Some("A U Thor <a@example.com>"),
+        reuse_message: None,
+    };
+
+    let rows: Vec<(&str, Box<dyn Fn(&FakeService)>)> = vec![
+        (
+            "c commit",
+            Box::new(move |s: &FakeService| {
+                commit(s, switches, "m").expect("commit");
+            }),
+        ),
+        (
+            "e extend",
+            Box::new(move |s: &FakeService| {
+                extend(s, switches).expect("extend");
+            }),
+        ),
+        (
+            "a amend",
+            Box::new(move |s: &FakeService| {
+                amend(s, switches, "m").expect("amend");
+            }),
+        ),
+        (
+            "w reword",
+            Box::new(move |s: &FakeService| {
+                reword(s, switches, "m").expect("reword");
+            }),
+        ),
+        (
+            "f fixup",
+            Box::new(move |s: &FakeService| {
+                fixup(s, "abc123", switches).expect("fixup");
+            }),
+        ),
+        (
+            "s squash",
+            Box::new(move |s: &FakeService| {
+                squash(s, "abc123", switches).expect("squash");
+            }),
+        ),
+        (
+            "A alter",
+            Box::new(move |s: &FakeService| {
+                alter(s, "abc123", switches, "m").expect("alter");
+            }),
+        ),
+        (
+            "n augment",
+            Box::new(move |s: &FakeService| {
+                augment(s, "abc123", switches, "m").expect("augment");
+            }),
+        ),
+        (
+            "W revise",
+            Box::new(move |s: &FakeService| {
+                revise(s, "abc123", switches, "m").expect("revise");
+            }),
+        ),
+        (
+            "F instant fixup",
+            Box::new(move |s: &FakeService| {
+                instant_fixup(s, "abc123", switches).expect("instant fixup");
+            }),
+        ),
+        (
+            "S instant squash",
+            Box::new(move |s: &FakeService| {
+                instant_squash(s, "abc123", switches, "m").expect("instant squash");
+            }),
+        ),
+    ];
+
+    for (row, run) in rows {
+        let service = FakeService::with_head_summary("amend! s");
+        run(&service);
+        // The *first* commit is the one corresponding to magit's single
+        // invocation. Later calls are wagit's own editor-less machinery
+        // (`amend_preserving_autosquash_prefix`), which magit has no
+        // equivalent of and which must not re-apply `--all` or authorship.
+        let first = service
+            .calls()
+            .into_iter()
+            .find(|c| matches!(c, Call::Commit { .. }))
+            .unwrap_or_else(|| panic!("{row} issued no commit"));
+        let Call::Commit {
+            all,
+            allow_empty,
+            no_verify,
+            reset_author,
+            author,
+            only,
+            ..
+        } = first
+        else {
+            unreachable!()
+        };
+        assert!(no_verify, "{row} dropped -n");
+        assert!(reset_author, "{row} dropped -R");
+        assert_eq!(
+            author.as_deref(),
+            Some("A U Thor <a@example.com>"),
+            "{row} dropped -A"
+        );
+        assert!(allow_empty, "{row} dropped -e");
+        // `--only` and `--all` are refused *by git* when both are given,
+        // and `reword` sets `--only` itself - so magit's own invocation
+        // there carries a pair git rejects. That stays git's complaint to
+        // make, as it is for magit; it is not wagit's to resolve.
+        assert!(all, "{row} dropped -a (only={only})");
+
+        // ...and the *later* calls must NOT carry them. Those are wagit's
+        // own editor-less machinery, which magit has no equivalent of: its
+        // alter/augment/revise are one invocation whose editor authors the
+        // message. Re-applying `--all` there would stage whatever appeared
+        // since, and `--author`/`--reset-author` would re-attribute a
+        // commit the first call already attributed.
+        for later in service
+            .calls()
+            .into_iter()
+            .filter(|c| matches!(c, Call::Commit { .. }))
+            .skip(1)
+        {
+            let Call::Commit {
+                all,
+                author,
+                reset_author,
+                reuse_message,
+                no_verify,
+                ..
+            } = later
+            else {
+                unreachable!()
+            };
+            assert!(!all, "{row}'s follow-up amend re-staged with -a");
+            assert!(author.is_none(), "{row}'s follow-up amend re-attributed");
+            assert!(!reset_author, "{row}'s follow-up amend reset the author");
+            // `-C` is not merely unwanted here, it is *refused*: this call
+            // passes a message of ours, which git will not take beside it.
+            assert!(reuse_message.is_none(), "{row}'s follow-up amend sent -C");
+            assert!(no_verify, "{row}'s follow-up amend ran hooks");
+        }
+    }
+}
+
+/// `-C --reuse-message=` carries a message of its own, and git refuses one
+/// of ours beside it (measured: `-m` and `-F` both). This conflict is
+/// **wagit's, not magit's** - magit's rows open an editor that `-C` merely
+/// pre-fills, and you accept what it holds. Deferring to `-C` is what
+/// accepting that pre-filled editor amounts to.
+#[test]
+fn reuse_message_displaces_the_message_wagit_would_have_passed() {
+    let reusing = Switches {
+        reuse_message: Some("abc123"),
+        ..Default::default()
+    };
+
+    for (row, run) in [
+        (
+            "c commit",
+            Box::new(|s: &FakeService, w: Switches| commit(s, w, "mine").map(|_| ()))
+                as Box<dyn Fn(&FakeService, Switches) -> Result<(), wagit_domain::GitError>>,
+        ),
+        (
+            "a amend",
+            Box::new(|s: &FakeService, w: Switches| amend(s, w, "mine")),
+        ),
+        (
+            "w reword",
+            Box::new(|s: &FakeService, w: Switches| reword(s, w, "mine")),
+        ),
+    ] {
+        let service = FakeService::default();
+        run(&service, reusing).expect(row);
+        let Call::Commit {
+            message,
+            reuse_message,
+            ..
+        } = service.only_call()
+        else {
+            panic!("{row}: expected a commit call")
+        };
+        assert_eq!(message, None, "{row} must not pass a message beside -C");
+        assert_eq!(
+            reuse_message.as_deref(),
+            Some("abc123"),
+            "{row} must still pass -C"
+        );
+    }
+
+    // Without `-C`, the row's own message is what goes.
+    let service = FakeService::default();
+    amend(&service, Switches::default(), "mine").expect("amend");
+    let Call::Commit { message, .. } = service.only_call() else {
+        panic!("expected a commit call")
+    };
+    assert_eq!(message.as_deref(), Some("mine"));
 }

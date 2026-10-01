@@ -15,11 +15,17 @@ pub trait FileOps {
     fn unstage_files(&self, paths: &[&str]) -> Result<(), crate::GitError>;
     fn unstage_file(&self, path: &str) -> Result<(), crate::GitError>;
     fn discard_file(&self, path: &str, untracked: bool) -> Result<(), crate::GitError>;
-    /// `K`, `magit-file-untrack` - `git rm --cached -- <path>`. wagit has
-    /// no numeric-prefix-argument input, so the `--force` variant (needed
-    /// only when a path carries both staged and unstaged changes) is
-    /// never passed; a rejection there surfaces as git's own error.
-    fn untrack_file(&self, path: &str) -> Result<(), crate::GitError>;
+    /// `K`, `magit-file-untrack` - `git rm --cached [--force] -- <paths>`.
+    ///
+    /// `force` is magit's own `(and force "--force")`, read off the prefix
+    /// argument (#123): it untracks a path carrying staged *and* unstaged
+    /// changes, which plain `git rm --cached` refuses outright. This doc
+    /// said the flag was "never passed, wagit having no
+    /// numeric-prefix-argument input" until there was one.
+    /// Takes a slice because magit runs **one** `git rm` for the whole
+    /// selection - a region of several files or a single read one
+    /// (#128). Its own body has no singular form to mirror.
+    fn untrack_files(&self, paths: &[&str], force: bool) -> Result<(), crate::GitError>;
     /// `R`, `magit-file-rename` - `git mv` for a tracked file, a plain
     /// filesystem rename for an untracked one (`magit-file-tracked-p`'s
     /// own branch). Which one applies is resolved live against the index

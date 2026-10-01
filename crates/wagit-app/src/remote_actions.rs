@@ -56,7 +56,7 @@
 //! `d u` is the first two-keystroke row in wagit, and the reason the
 //! transient engine learned prefix keys.
 
-use crate::transient::{Command, Options, Step, Switch, TransientAction};
+use crate::transient::{Command, Match, Options, Step, Switch, TransientAction};
 use wagit_domain::GitError;
 use wagit_domain::service::prelude::*;
 
@@ -79,14 +79,11 @@ pub type Ctx = Option<String>;
 fn always(_ctx: &Ctx) -> bool {
     true
 }
-fn never(_ctx: &Ctx) -> bool {
-    false
-}
 fn has_remote(ctx: &Ctx) -> bool {
     ctx.is_some()
 }
 
-fn remotes(service: &dyn GitService, _answers: &[String]) -> Vec<String> {
+fn remotes<C>(service: &dyn GitService, _ctx: &C, _answers: &[String]) -> Vec<String> {
     service.list_remotes().unwrap_or_default()
 }
 
@@ -99,6 +96,12 @@ pub const CYCLE_FOLLOW_HEAD: u8 = 6;
 /// `C`: always re-prompts for a remote, then opens `CONFIGURE_ACTIONS` on
 /// whichever one was picked.
 pub const OPEN_CONFIGURE: u8 = 7;
+/// `d u`, `magit-update-default-branch` - the same command the branch
+/// popup's `B` runs, so both rows dispatch it and one handler serves both.
+pub const UPDATE_DEFAULT_BRANCH: u8 = 8;
+/// `P`, `magit-remote-prune-refspecs`, which reads its remote first and
+/// then decides what to ask - see `App::begin_prune_refspecs`.
+pub const PRUNE_REFSPECS: u8 = 9;
 
 /// The variable template (with `{}` for the remote) and whether it writes
 /// `--global`, for a tag one of this module's *free-text* rows dispatches.
@@ -137,68 +140,94 @@ pub fn cycle_for(tag: u8) -> Option<(&'static str, &'static [&'static str], bool
 
 /// `magit--read-remote-scope`: what `C` always asks first, prefilled with
 /// the current remote the way `magit-read-remote`'s own default does.
-const PICK_REMOTE_STEPS: &[Step<dyn GitService>] = &[Step {
+const PICK_REMOTE_STEPS: &[Step<dyn GitService, Ctx>] = &[Step {
+    require_match: Match::Exact,
     prompt: "Configure remote (enter to confirm, esc to cancel):",
     items: Some(remotes),
-    initial: Some(|service, _| service.current_remote().unwrap_or_default()),
+    initial: Some(|service, _, _| service.current_remote().unwrap_or_default()),
     prompt_for: None,
     answered_by: None,
+    answered_by_ctx: None,
     choices: None,
 }];
 
-const ADD_STEPS: &[Step<dyn GitService>] = &[
+const ADD_STEPS: &[Step<dyn GitService, Ctx>] = &[
     Step {
+        require_match: Match::Free,
         prompt: "Add remote (enter to confirm, esc to cancel):",
         items: None,
         initial: None,
         prompt_for: None,
         answered_by: None,
+        answered_by_ctx: None,
         choices: None,
     },
     Step {
+        require_match: Match::Free,
         prompt: "Remote url (enter to confirm, esc to cancel):",
         items: None,
         initial: None,
         prompt_for: None,
         answered_by: None,
+        answered_by_ctx: None,
         choices: None,
     },
 ];
 
-const RENAME_STEPS: &[Step<dyn GitService>] = &[
+const RENAME_STEPS: &[Step<dyn GitService, Ctx>] = &[
     Step {
+        require_match: Match::Exact,
         prompt: "Rename remote (enter to confirm, esc to cancel):",
         items: Some(remotes),
         initial: None,
         prompt_for: None,
         answered_by: None,
+        answered_by_ctx: None,
         choices: None,
     },
     Step {
+        require_match: Match::Free,
         prompt: "Rename to (enter to confirm, esc to cancel):",
         items: None,
         initial: None,
         prompt_for: None,
         answered_by: None,
+        answered_by_ctx: None,
         choices: None,
     },
 ];
 
-const REMOVE_STEPS: &[Step<dyn GitService>] = &[Step {
+const REMOVE_STEPS: &[Step<dyn GitService, Ctx>] = &[Step {
+    require_match: Match::Exact,
     prompt: "Delete remote (enter to confirm, esc to cancel):",
     items: Some(remotes),
     initial: None,
     prompt_for: None,
     answered_by: None,
+    answered_by_ctx: None,
     choices: None,
 }];
 
-const PRUNE_STEPS: &[Step<dyn GitService>] = &[Step {
+/// `magit-read-remote "Prune refspecs of remote"`.
+pub const PRUNE_REFSPECS_STEPS: &[Step<dyn GitService, Ctx>] = &[Step {
+    require_match: Match::Exact,
+    prompt: "Prune refspecs of remote (enter to confirm, esc to cancel):",
+    items: Some(remotes),
+    initial: None,
+    prompt_for: None,
+    answered_by: None,
+    answered_by_ctx: None,
+    choices: None,
+}];
+
+const PRUNE_STEPS: &[Step<dyn GitService, Ctx>] = &[Step {
+    require_match: Match::Exact,
     prompt: "Prune stale branches of (enter to confirm, esc to cancel):",
     items: Some(remotes),
     initial: None,
     prompt_for: None,
     answered_by: None,
+    answered_by_ctx: None,
     choices: None,
 }];
 
@@ -383,26 +412,30 @@ pub const ACTIONS: &[TransientAction<dyn GitService, Ctx, GitError>] = &[
             on_submit: submit_prune,
         },
     },
-    // Rewriting a remote's fetch refspecs to drop ones matching nothing -
-    // config surgery, so inert for the same reason the Variables are.
+    // `magit-remote-prune-refspecs`: config surgery, and what it asks
+    // depends on what it finds - so the row reads a remote and hands the
+    // rest back to the session.
     TransientAction {
         key: "P",
         group: "Actions",
         help: "Prune stale refspecs",
         available: always,
-        enabled: never,
-        command: Command::Dispatch(255),
+        enabled: |_| true,
+        command: Command::DispatchSteps {
+            tag: PRUNE_REFSPECS,
+            steps: PRUNE_REFSPECS_STEPS,
+        },
     },
     // Two keystrokes, and the row that motivated prefix keys in the
-    // transient engine. Inert: it rewrites `refs/remotes/<remote>/HEAD` and
-    // then the branch's own upstream config.
+    // transient engine. The same `magit-update-default-branch` the branch
+    // popup's `B` runs - one implementation, both rows.
     TransientAction {
         key: "d u",
         group: "Actions",
         help: "Update default branch",
         available: always,
-        enabled: never,
-        command: Command::Dispatch(255),
+        enabled: always,
+        command: Command::Dispatch(UPDATE_DEFAULT_BRANCH),
     },
 ];
 

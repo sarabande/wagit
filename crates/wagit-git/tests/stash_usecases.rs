@@ -6,6 +6,15 @@
 mod support;
 
 use support::{init_repo, run};
+
+fn rev_parse(repo: &std::path::Path, rev: &str) -> String {
+    let out = std::process::Command::new("git")
+        .args(["rev-parse", rev])
+        .current_dir(repo)
+        .output()
+        .expect("git rev-parse");
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
 use wagit_domain::service::prelude::*;
 use wagit_domain::stash::{Switches, push, push_keeping_index, snapshot};
 use wagit_git::Repository;
@@ -149,16 +158,36 @@ fn a_snapshot_records_a_stash_but_leaves_the_working_tree_as_it_was() {
 
 /// `b`: `git stash branch` starts the branch at the commit the stash was
 /// made on, applies it, and drops the stash if it applied cleanly.
+///
+/// **HEAD moves on between the stash and the branch**, which is the whole
+/// point: without that, "at the commit the stash was made on" and "at
+/// HEAD" are the same commit and this test cannot tell them apart. It read
+/// that way until issue #37 needed the distinction for `b c`.
 #[test]
 fn stash_branch_creates_the_branch_at_the_stash_point_and_restores_the_work() {
     let repo = init_repo();
     let service = Repository::open(repo.path()).expect("open repo");
     write(repo.path(), "committed.txt", "line1\nSTASHED\nline3\n");
     push(&service, Switches::default(), "wip").expect("stash");
+    let stashed_from = rev_parse(repo.path(), "HEAD");
+    run(
+        repo.path(),
+        &["commit", "-q", "--allow-empty", "-m", "later"],
+    );
+    assert_ne!(
+        rev_parse(repo.path(), "HEAD"),
+        stashed_from,
+        "the fixture has to have moved on for the next assertion to mean anything"
+    );
 
     wagit_domain::stash::branch(&service, 0, "from-stash").expect("branch from the stash");
 
     assert_eq!(current_branch(repo.path()), "from-stash");
+    assert_eq!(
+        rev_parse(repo.path(), "HEAD"),
+        stashed_from,
+        "the branch starts where the stash was made, not at HEAD"
+    );
     assert_eq!(
         read(repo.path(), "committed.txt"),
         "line1\nSTASHED\nline3\n",

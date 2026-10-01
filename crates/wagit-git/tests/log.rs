@@ -34,15 +34,16 @@ fn entries_give_every_commit_in_a_linear_history_the_same_single_lane() {
     std::fs::write(repo.path().join("committed.txt"), "line1\nCHANGED\nline3\n").unwrap();
     run(repo.path(), &["commit", "-q", "-am", "second commit"]);
 
-    let log = entries(&repo_handle(repo.path()), &LogArgs::default()).expect("entries");
+    let log = entries(&repo_handle(repo.path()), &LogArgs::default(), false).expect("entries");
 
     // One lane, so git draws "* " beside every commit and needs no
     // commit-less lines at all.
     let graphs: Vec<&str> = log
         .iter()
         .map(|entry| match entry {
-            LogEntry::Commit { graph, .. } => graph.as_str(),
-            LogEntry::Graph(graph) => graph.as_str(),
+            LogEntry::Commit { graph, .. } => graph.text.as_str(),
+            LogEntry::Graph(graph) => graph.text.as_str(),
+            LogEntry::Header { graph, .. } => graph.text.as_str(),
         })
         .collect();
     assert_eq!(graphs, vec!["* ", "* "]);
@@ -52,7 +53,7 @@ fn entries_give_every_commit_in_a_linear_history_the_same_single_lane() {
 fn a_merge_draws_forking_lanes_and_commit_less_lines() {
     let repo = repo_with_a_merge();
 
-    let log = entries(&repo_handle(repo.path()), &LogArgs::default()).expect("entries");
+    let log = entries(&repo_handle(repo.path()), &LogArgs::default(), false).expect("entries");
 
     // Git's own layout, verbatim - including the trailing spaces it pads
     // fork/join lines with, and the *ragged* widths ("*   " beside the
@@ -61,8 +62,9 @@ fn a_merge_draws_forking_lanes_and_commit_less_lines() {
     let rendered: Vec<String> = log
         .iter()
         .map(|entry| match entry {
-            LogEntry::Commit { graph, commit } => format!("{graph}{}", commit.summary),
-            LogEntry::Graph(graph) => graph.clone(),
+            LogEntry::Commit { graph, commit, .. } => format!("{graph}{}", commit.summary),
+            LogEntry::Graph(graph) => graph.text.clone(),
+            LogEntry::Header { graph, text } => format!("{graph}{text}"),
         })
         .collect();
 
@@ -131,12 +133,99 @@ fn the_context_argument_changes_how_many_unchanged_lines_a_hunk_keeps() {
     );
 }
 
+/// One commit that adds a two-line file - #89's own fixture, since its
+/// diffstat needs a real, known (added, removed) split to assert against.
+fn one_addition() -> tempfile::TempDir {
+    let repo = init_repo();
+    std::fs::write(repo.path().join("f"), "a\nb\n").unwrap();
+    run(repo.path(), &["add", "-A"]);
+    run(repo.path(), &["commit", "-qm", "add f"]);
+    repo
+}
+
+/// `-s` alone, `--graph` off: a commit's diffstat is real data, not flat
+/// text - #89's own acceptance criterion, checked through the whole read
+/// (`commands::log_graph`'s `--numstat` addition, `log_diff::structure`'s
+/// wiring, all of it) rather than only the text parser in isolation.
+#[test]
+fn stat_alone_with_graph_off_populates_the_commits_diffstat() {
+    let repo = one_addition();
+    let args = LogArgs {
+        graph: false,
+        stat: true,
+        limit: Some(1),
+        ..LogArgs::default()
+    };
+
+    let log = entries(&repo_handle(repo.path()), &args, false).expect("entries");
+
+    let LogEntry::Commit { diff, diffstat, .. } = &log[0] else {
+        panic!("expected a commit, got {:?}", log[0]);
+    };
+    assert!(diff.is_empty(), "-p was never asked for: {diff:?}");
+    assert_eq!(diffstat, &vec![("f".to_string(), 2, 0)]);
+}
+
+/// `-p` and `-s` together, `--graph` off: both the diffstat and the `-p`
+/// file/hunk data populate from the one read.
+#[test]
+fn patch_and_stat_together_with_graph_off_populate_both() {
+    let repo = one_addition();
+    let args = LogArgs {
+        graph: false,
+        patch: true,
+        stat: true,
+        limit: Some(1),
+        ..LogArgs::default()
+    };
+
+    let log = entries(&repo_handle(repo.path()), &args, false).expect("entries");
+
+    let LogEntry::Commit { diff, diffstat, .. } = &log[0] else {
+        panic!("expected a commit, got {:?}", log[0]);
+    };
+    assert_eq!(diff.len(), 1, "the -p file section: {diff:?}");
+    assert_eq!(diff[0].path, "f");
+    assert_eq!(diffstat, &vec![("f".to_string(), 2, 0)]);
+}
+
+/// `--graph` on is unchanged from #87/#88: `-s` stays flat text, and the
+/// commit carries no structured diffstat at all - the acceptance
+/// criterion this ticket names explicitly. `graph: true` is `LogArgs`'
+/// own default, so this only has to say `stat: true`.
+#[test]
+fn stat_alone_with_graph_on_leaves_the_commit_a_leaf() {
+    let repo = one_addition();
+    let args = LogArgs {
+        stat: true,
+        limit: Some(1),
+        ..LogArgs::default()
+    };
+
+    let log = entries(&repo_handle(repo.path()), &args, false).expect("entries");
+
+    let LogEntry::Commit { diff, diffstat, .. } = &log[0] else {
+        panic!("expected a commit, got {:?}", log[0]);
+    };
+    assert!(diff.is_empty());
+    assert!(
+        diffstat.is_empty(),
+        "flat body text under --graph, not structured: {diffstat:?}"
+    );
+    assert!(
+        log.iter().any(
+            |entry| matches!(entry, LogEntry::Header { text, .. } if text.contains("insertion"))
+        ),
+        "the diffstat summary still shows up as flat text: {log:?}"
+    );
+}
+
 /// Just the commit summaries, dropping the graph-only lines.
 fn log_summaries(log: &[LogEntry]) -> Vec<String> {
     log.iter()
         .filter_map(|entry| match entry {
             LogEntry::Commit { commit, .. } => Some(commit.summary.clone()),
-            LogEntry::Graph(_) => None,
+            LogEntry::Graph(_) | LogEntry::Header { .. } => None,
         })
         .collect()
 }
@@ -162,7 +251,7 @@ fn a_grep_argument_filters_the_log_to_matching_messages() {
         ..LogArgs::default()
     };
 
-    let log = entries(&repo_handle(repo.path()), &args).expect("entries");
+    let log = entries(&repo_handle(repo.path()), &args, false).expect("entries");
 
     assert_eq!(log_summaries(&log), vec!["a third one"]);
 }
@@ -172,13 +261,50 @@ fn a_grep_argument_filters_the_log_to_matching_messages() {
 fn a_limit_argument_caps_how_many_commits_come_back() {
     let repo = repo_with_three_commits();
     let args = LogArgs {
-        limit: 2,
+        limit: Some(2),
         ..LogArgs::default()
     };
 
-    let log = entries(&repo_handle(repo.path()), &args).expect("entries");
+    let log = entries(&repo_handle(repo.path()), &args, false).expect("entries");
 
     assert_eq!(log_summaries(&log), vec!["a third one", "second commit"]);
+}
+
+/// Magit's REVS, which the log popup's `o`/`L`/`b`/`a` rows vary and
+/// everything else leaves empty. They are not all revisions: `--branches`
+/// and `--all` are selectors git takes in the same position, which is how
+/// this reaches a commit no branch points at.
+#[test]
+fn revs_choose_what_the_walk_starts_from() {
+    let repo = repo_with_three_commits();
+    // A commit reachable from a tag and nothing else - invisible to a walk
+    // from HEAD, and included by `--all`.
+    run(repo.path(), &["checkout", "-q", "-b", "scratch"]);
+    std::fs::write(repo.path().join("tagged.txt"), "x\n").unwrap();
+    run(repo.path(), &["add", "tagged.txt"]);
+    run(repo.path(), &["commit", "-q", "-m", "tagged only"]);
+    run(repo.path(), &["tag", "v1"]);
+    run(repo.path(), &["checkout", "-q", "main"]);
+    run(repo.path(), &["branch", "-qD", "scratch"]);
+
+    let from_head =
+        entries(&repo_handle(repo.path()), &LogArgs::default(), false).expect("entries");
+    assert!(
+        !log_summaries(&from_head).contains(&"tagged only".to_string()),
+        "no ref HEAD can reach: {:?}",
+        log_summaries(&from_head)
+    );
+
+    let args = LogArgs {
+        revs: vec!["--all".into()],
+        ..LogArgs::default()
+    };
+    let everything = entries(&repo_handle(repo.path()), &args, false).expect("entries");
+    assert!(
+        log_summaries(&everything).contains(&"tagged only".to_string()),
+        "{:?}",
+        log_summaries(&everything)
+    );
 }
 
 /// `--reverse`, magit's `-r`.
@@ -190,7 +316,7 @@ fn a_reverse_argument_puts_the_oldest_commit_first() {
         ..LogArgs::default()
     };
 
-    let log = entries(&repo_handle(repo.path()), &args).expect("entries");
+    let log = entries(&repo_handle(repo.path()), &args, false).expect("entries");
 
     assert_eq!(
         log_summaries(&log),
@@ -211,7 +337,7 @@ fn the_graph_is_dropped_for_an_argument_git_refuses_it_beside() {
         ..LogArgs::default()
     };
 
-    let log = entries(&repo_handle(repo.path()), &args).expect("entries");
+    let log = entries(&repo_handle(repo.path()), &args, false).expect("entries");
 
     assert!(
         log.iter().all(|entry| matches!(
@@ -232,7 +358,7 @@ fn decoration_is_absent_when_the_decorate_argument_is_off() {
         ..LogArgs::default()
     };
 
-    let log = entries(&repo_handle(repo.path()), &args).expect("entries");
+    let log = entries(&repo_handle(repo.path()), &args, false).expect("entries");
 
     let LogEntry::Commit { commit, .. } = &log[0] else {
         panic!("expected a commit, got {:?}", log[0]);
@@ -244,7 +370,7 @@ fn decoration_is_absent_when_the_decorate_argument_is_off() {
 fn entries_decorate_the_tip_the_way_the_status_sections_do() {
     let repo = init_repo();
 
-    let log = entries(&repo_handle(repo.path()), &LogArgs::default()).expect("entries");
+    let log = entries(&repo_handle(repo.path()), &LogArgs::default(), false).expect("entries");
 
     // Decoration comes from `refs::decorations`, not from `%D`, so it
     // carries magit's filtering already - no "HEAD -> " prefix, same as
@@ -597,7 +723,19 @@ fn cherry_pick_applies_a_commit_and_no_commit_leaves_it_staged() {
     run(repo.path(), &["commit", "-q", "-m", "side work"]);
     run(repo.path(), &["checkout", "-q", "main"]);
 
-    wagit_git::commands::cherry_pick(repo.path(), "side", true, false, false).expect("cherry-pick");
+    wagit_git::commands::cherry_pick(
+        repo.path(),
+        &wagit_domain::service::CherryPickOptions {
+            edit: false,
+            commits: &["side"],
+            ff: true,
+            reference: false,
+            no_commit: false,
+            mainline: None,
+            strategy: None,
+        },
+    )
+    .expect("cherry-pick");
     assert!(repo.path().join("side.txt").exists());
     let summaries = std::process::Command::new("git")
         .args(["log", "--pretty=format:%s", "-1"])
@@ -618,7 +756,17 @@ fn revert_undoes_a_commit_without_an_editor() {
     std::fs::write(repo.path().join("committed.txt"), "line1\nCHANGED\nline3\n").unwrap();
     run(repo.path(), &["commit", "-q", "-am", "second"]);
 
-    wagit_git::commands::revert(repo.path(), "HEAD", false).expect("revert");
+    wagit_git::commands::revert(
+        repo.path(),
+        &wagit_domain::service::RevertOptions {
+            edit: false,
+            commits: &["HEAD"],
+            no_commit: false,
+            mainline: None,
+            strategy: None,
+        },
+    )
+    .expect("revert");
 
     assert_eq!(
         std::fs::read_to_string(repo.path().join("committed.txt")).unwrap(),
@@ -657,4 +805,162 @@ fn split_args_respects_quotes_and_nothing_else() {
         vec!["log", "--format=%h*"],
         "a glob is passed through, not expanded"
     );
+}
+
+/// `L x`'s read - `magit-log-format-shortstat-margin`'s own
+/// `(magit-git-string "show" "--format=" "--shortstat" rev)`.
+///
+/// These live here rather than in `wagit-app` because every one is a
+/// claim about **what git does**, which is the line this workspace draws:
+/// `wagit-domain`'s fake cannot produce a shortstat, and asserting git's
+/// own output through `App` would be testing git in the wrong crate.
+mod shortstat {
+    use super::*;
+    use wagit_domain::types::ShortStat;
+
+    /// The shortstat of the commit whose summary is `summary`.
+    fn stat_of(log: &[LogEntry], summary: &str) -> Option<Option<ShortStat>> {
+        log.iter()
+            .find_map(|entry| match entry {
+                LogEntry::Commit { commit, .. } if commit.summary == summary => {
+                    Some(commit.shortstat)
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("no commit named {summary:?}"))
+    }
+
+    fn read(repo: &std::path::Path, shortstat: bool) -> Vec<LogEntry> {
+        entries(&repo_handle(repo), &LogArgs::default(), shortstat).expect("entries")
+    }
+
+    /// The load-bearing one. `git show` prints a stat for a merge commit
+    /// and `git log` prints none, so a batched
+    /// `git log --format= --shortstat` over the whole range - one
+    /// subprocess instead of up to 256 - would silently blank every merge
+    /// row's margin. Measured against git 2.55, and the reason
+    /// `shortstat_entries` asks per commit.
+    #[test]
+    fn a_merge_commit_has_a_shortstat_where_git_log_would_report_none() {
+        let repo = init_repo();
+        run(repo.path(), &["checkout", "-q", "-b", "topic"]);
+        std::fs::write(repo.path().join("t"), "t\n").expect("write");
+        run(repo.path(), &["add", "-A"]);
+        run(repo.path(), &["commit", "-qm", "on topic"]);
+        run(repo.path(), &["checkout", "-q", "main"]);
+        run(
+            repo.path(),
+            &["merge", "-q", "--no-ff", "topic", "-m", "the merge"],
+        );
+
+        let log = read(repo.path(), true);
+
+        assert_eq!(
+            stat_of(&log, "the merge"),
+            Some(Some(ShortStat {
+                files: 1,
+                insertions: Some(1),
+                deletions: None,
+            }))
+        );
+    }
+
+    /// A mode-only change is the commit that separates "absent" from
+    /// "zero": git prints both clauses as literal zeroes, where an
+    /// addition-only commit omits the deletions clause outright. Magit
+    /// renders the first `0+`/`0-` and the second blank, so collapsing
+    /// the two would be visible.
+    #[test]
+    fn a_mode_only_change_reports_zeroes_where_an_addition_omits_the_clause() {
+        let repo = init_repo();
+        std::fs::write(repo.path().join("f"), "a\n").expect("write");
+        run(repo.path(), &["add", "-A"]);
+        run(repo.path(), &["commit", "-qm", "an addition"]);
+        run(repo.path(), &["update-index", "--chmod=+x", "f"]);
+        run(repo.path(), &["commit", "-qm", "a mode change"]);
+
+        let log = read(repo.path(), true);
+
+        assert_eq!(
+            stat_of(&log, "a mode change"),
+            Some(Some(ShortStat {
+                files: 1,
+                insertions: Some(0),
+                deletions: Some(0),
+            })),
+            "git prints the zeroes rather than omitting the clauses"
+        );
+        assert_eq!(
+            stat_of(&log, "an addition"),
+            Some(Some(ShortStat {
+                files: 1,
+                insertions: Some(1),
+                deletions: None,
+            })),
+            "and omits the deletions clause when there are none"
+        );
+    }
+
+    /// An empty commit gets no shortstat line at all, which is magit's
+    /// `if-let` failing and leaving the margin blank. `Some(None)` says
+    /// the read happened and found nothing - distinct from the `None`
+    /// that says it was never asked for.
+    #[test]
+    fn an_empty_commit_reads_as_no_shortstat() {
+        let repo = init_repo();
+        run(
+            repo.path(),
+            &["commit", "-q", "--allow-empty", "-m", "empty"],
+        );
+
+        assert_eq!(stat_of(&read(repo.path(), true), "empty"), Some(None));
+    }
+
+    /// Off, nothing is read - the `None` that means "not asked for". The
+    /// cost is up to 256 subprocesses, so a buffer that will not draw
+    /// them must not pay it.
+    #[test]
+    fn the_read_is_skipped_entirely_when_the_style_is_off() {
+        let repo = init_repo();
+
+        assert_eq!(stat_of(&read(repo.path(), false), "initial commit"), None);
+    }
+}
+
+/// **An unlimited log really is unlimited**: `-n` is left out of the argv
+/// rather than defaulted to something, which no fixture under 256 commits
+/// can see - and "something" is exactly what a later reader is tempted to
+/// supply when a `None` reaches a `format!`.
+///
+/// The `-n256` half is the control. Without it a read that ignored the
+/// limit altogether would pass the first assertion, which is the whole
+/// claim being made.
+#[test]
+fn an_unset_limit_omits_n_rather_than_defaulting_to_256() {
+    let repo = init_repo();
+    // 300 in total, counting `init_repo`'s own - far enough past 256 that
+    // the two answers cannot be confused. Empty commits, so this costs a
+    // couple of seconds rather than a couple of minutes.
+    for n in 2..=300 {
+        run(
+            repo.path(),
+            &["commit", "-q", "--allow-empty", "-m", &format!("c{n}")],
+        );
+    }
+    let handle = repo_handle(repo.path());
+
+    let read_with = |limit| {
+        let args = LogArgs {
+            limit,
+            ..LogArgs::default()
+        };
+        entries(&handle, &args, false)
+            .expect("entries")
+            .iter()
+            .filter(|entry| matches!(entry, LogEntry::Commit { .. }))
+            .count()
+    };
+
+    assert_eq!(read_with(None), 300, "every commit, no `-n` at all");
+    assert_eq!(read_with(Some(256)), 256, "and the limit still bites");
 }

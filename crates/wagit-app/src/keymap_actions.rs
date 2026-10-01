@@ -9,6 +9,14 @@ use crate::app::App;
 pub const KEYMAP_ACTIONS: &[KeymapAction<App, GitError>] = &[
     // Navigation
     KeymapAction {
+        name: "set_mark",
+        help: Some("Set the mark (start a region)"),
+        handler: |app| {
+            app.set_mark();
+            Ok(Flow::Continue)
+        },
+    },
+    KeymapAction {
         name: "move_next_section",
         help: Some("Move to next section"),
         handler: |app| {
@@ -94,6 +102,38 @@ pub const KEYMAP_ACTIONS: &[KeymapAction<App, GitError>] = &[
         },
     },
     KeymapAction {
+        name: "show_level_at_1",
+        help: Some("Fold this section to level 1"),
+        handler: |app| {
+            app.show_level_at(1);
+            Ok(Flow::Continue)
+        },
+    },
+    KeymapAction {
+        name: "show_level_at_2",
+        help: Some("Fold this section to level 2"),
+        handler: |app| {
+            app.show_level_at(2);
+            Ok(Flow::Continue)
+        },
+    },
+    KeymapAction {
+        name: "show_level_at_3",
+        help: Some("Fold this section to level 3"),
+        handler: |app| {
+            app.show_level_at(3);
+            Ok(Flow::Continue)
+        },
+    },
+    KeymapAction {
+        name: "show_level_at_4",
+        help: Some("Fold this section to level 4"),
+        handler: |app| {
+            app.show_level_at(4);
+            Ok(Flow::Continue)
+        },
+    },
+    KeymapAction {
         name: "worktree_popup",
         help: Some("Worktree"),
         handler: |app| {
@@ -111,6 +151,14 @@ pub const KEYMAP_ACTIONS: &[KeymapAction<App, GitError>] = &[
         help: Some("Bisect..."),
         handler: |app| {
             app.open_bisect_transient();
+            Ok(Flow::Continue)
+        },
+    },
+    KeymapAction {
+        name: "sparse_popup",
+        help: Some("Sparse checkout..."),
+        handler: |app| {
+            app.open_sparse_transient();
             Ok(Flow::Continue)
         },
     },
@@ -209,8 +257,19 @@ pub const KEYMAP_ACTIONS: &[KeymapAction<App, GitError>] = &[
     KeymapAction {
         name: "log_refresh_popup",
         help: Some("Change log arguments..."),
+        // **`L` is two commands, and which one is the buffer's business.**
+        // `magit-mode-map` binds it to `magit-log-refresh`, and three mode
+        // maps override that with `magit-margin-settings` -
+        // `magit-refs-mode-map`, `magit-cherry-mode-map` and
+        // `magit-reflog-mode-map` - with `magit-stashes-mode` inheriting
+        // the third by derivation. magit gets that from having a keymap
+        // per buffer; wagit has one, so the handler asks.
+        //
+        // The help text names the log's command because that is the one
+        // `?` can honestly advertise: the other is buffer-scoped, and
+        // `?` lists what is bound *now*.
         handler: |app| {
-            app.open_log_refresh();
+            app.open_l_popup();
             Ok(Flow::Continue)
         },
     },
@@ -222,10 +281,7 @@ pub const KEYMAP_ACTIONS: &[KeymapAction<App, GitError>] = &[
     KeymapAction {
         name: "jump_popup",
         help: Some("Jump to section..."),
-        handler: |app| {
-            app.open_jump_transient();
-            Ok(Flow::Continue)
-        },
+        handler: |app| app.open_jump().map(|()| Flow::Continue),
     },
     // Plain line/page scrolling - intentionally left out of the Help modal
     // (assumed obvious, matches the arrow/pageup-down keys themselves).
@@ -485,5 +541,62 @@ pub const KEYMAP_ACTIONS: &[KeymapAction<App, GitError>] = &[
         name: "quit",
         help: Some("Quit"),
         handler: |app| Ok(app.bury()),
+    },
+    // `magit-log-select-pick`, live only while a selection is pending -
+    // outside one there is nothing to pick, and magit binds it in
+    // `magit-log-select-mode-map` alone. Magit's second key for the same
+    // command, `e`, is deliberately not bound; see `keymap.rs`.
+    //
+    // `help: None` keeps them out of the `?` popup, which lists what is
+    // bound *now*: a key that does nothing in every buffer but one would
+    // read as a general binding.
+    KeymapAction {
+        name: "log_select_pick",
+        help: None,
+        handler: |app| app.log_select_pick().map(|()| Flow::Continue),
+    },
+    // `magit-log-half-commit-limit` and its two siblings, bound in
+    // `magit-log-mode-map` itself (magit-log.el:1107-1109) and inert in
+    // every other buffer - so `help: None`, for the reason the row above
+    // records: the `?` popup lists what is bound *now*, and a key that
+    // does nothing anywhere but the log would read as a general binding.
+    KeymapAction {
+        name: "log_half_commit_limit",
+        help: None,
+        handler: |app| {
+            app.set_commit_limit(wagit_domain::log::LimitChange::Half)
+                .map(|()| Flow::Continue)
+        },
+    },
+    KeymapAction {
+        name: "log_double_commit_limit",
+        help: None,
+        handler: |app| {
+            app.set_commit_limit(wagit_domain::log::LimitChange::Double)
+                .map(|()| Flow::Continue)
+        },
+    },
+    KeymapAction {
+        name: "log_toggle_commit_limit",
+        help: None,
+        handler: |app| {
+            app.set_commit_limit(wagit_domain::log::LimitChange::Toggle)
+                .map(|()| Flow::Continue)
+        },
+    },
+    // `magit-refs-set-show-commit-count`, bound directly in
+    // `magit-refs-mode-map` (magit-refs.el:286) - a second binding of the
+    // command the `y` popup's `r` row already runs, and a third once
+    // `magit-margin-settings`' `v` is counted.
+    //
+    // `help: None` for the reason the rows above record: refs-buffer only,
+    // and `?` lists what is bound *now*.
+    KeymapAction {
+        name: "refs_set_commit_count",
+        help: None,
+        handler: |app| {
+            app.open_refs_verbosity();
+            Ok(Flow::Continue)
+        },
     },
 ];

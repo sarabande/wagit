@@ -36,6 +36,17 @@ pub fn index<S: MergeOps + ?Sized>(service: &S, target: &str) -> Result<(), GitE
     service.reset(ResetMode::Index, target)
 }
 
+/// `w`: not a reset either - `magit-reset-worktree` reads the target's
+/// tree into a *temporary* index and checks that out over the working
+/// tree, so HEAD and the real index are left exactly where they were.
+///
+/// One service call rather than the three git invocations it takes,
+/// because the temporary index file is infra's to name, place and delete
+/// - the domain has no business knowing where a git directory is.
+pub fn worktree<S: MergeOps + ?Sized>(service: &S, target: &str) -> Result<(), GitError> {
+    service.reset_worktree(target)
+}
+
 /// `f`: not a reset at all - `magit-file-checkout`, restoring one path
 /// from another revision into the worktree and index. HEAD and every
 /// other path are left untouched.

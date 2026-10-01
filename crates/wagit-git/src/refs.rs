@@ -256,3 +256,61 @@ pub(crate) fn reachable_ids(
         .map(|info| Ok(info.map_err(wrap)?.id))
         .collect()
 }
+
+/// The tree of a named revision, **peeled**.
+///
+/// `rev_parse_single` rather than a reference lookup, so the revision can
+/// be anything git accepts - `HEAD~1`, a tag, a bare sha - which is what
+/// the `d r` prompt lets through.
+///
+/// **The peel is the whole point.** An *annotated* tag names a tag object,
+/// and `find_commit` on one fails outright with "was supposed to be of
+/// kind commit, but was kind tag" - so `d r v1.0` and `d r v1.0..HEAD`
+/// both errored instead of diffing, while a *lightweight* tag worked.
+/// Whether the row worked depended on how the tag had been made.
+///
+/// **One helper for two callers, because the bug was what a second copy
+/// cost.** `status::diff_worktree`'s base and `log::diff_range`'s two
+/// sides ask the identical question; they were four duplicated lines, the
+/// first was fixed for a bare revision, and the range kept the fault.
+///
+/// A tag row's own sha is peeled where it is built (`show_refs.rs`, "a
+/// tag row visits the commit"), so the rows that pass a resolved sha
+/// never see a tag object. What passes *typed* revisions is a different
+/// set - see [`rev_commit`], which they go through.
+pub(crate) fn rev_tree<'repo>(
+    repo: &'repo gix::Repository,
+    rev: &str,
+) -> Result<gix::Tree<'repo>, GitError> {
+    rev_commit(repo, rev)?.tree().map_err(wrap)
+}
+
+/// The commit a revision names, **peeled** - see [`rev_tree`], which is
+/// this plus `.tree()`.
+///
+/// Every read that takes a *typed* revision belongs here. #118 fixed the
+/// two diff reads and recorded, in a doc comment, that the remaining
+/// `rev_parse_single` + `find_commit` pairs were "fed an already-resolved
+/// sha rather than user text". **Two of the three were not**, and a review
+/// caught the claim: `d c`'s own step and `X f`'s file picker are both
+/// `Match::NonEmpty`, so a release tag is an ordinary thing to type at
+/// either. `revision_files` was the worse of the two, since its caller
+/// `unwrap_or_default()`s the result - an annotated tag gave an *empty
+/// file picker* rather than an error.
+///
+/// The lesson is the one this repo keeps recording: a reason asserted in
+/// a doc comment is not a verified reason. `log::commit_diff` really is
+/// sha-fed, and is left alone on that basis - checked, this time.
+pub(crate) fn rev_commit<'repo>(
+    repo: &'repo gix::Repository,
+    rev: &str,
+) -> Result<gix::Commit<'repo>, GitError> {
+    Ok(repo
+        .rev_parse_single(rev)
+        .map_err(wrap)?
+        .object()
+        .map_err(wrap)?
+        .peel_to_kind(gix::object::Kind::Commit)
+        .map_err(wrap)?
+        .into_commit())
+}

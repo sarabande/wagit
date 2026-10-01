@@ -21,4 +21,10 @@ pub trait RepoLifecycleOps {
     /// `magit-toplevel`. `magit-init` asks before creating a repository
     /// inside an existing one, or re-initialising one.
     fn toplevel_of(&self, directory: &str) -> Option<String>;
+    /// This repository's own worktree root - what magit buffers carry as
+    /// `default-directory`, and so what `expand-file-name` resolves a
+    /// relative answer against. Distinct from [`Self::toplevel_of`], which
+    /// asks about some *other* directory and can answer `None`; a session
+    /// always has one of these, having been opened on it.
+    fn worktree_root(&self) -> String;
 }

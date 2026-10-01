@@ -13,6 +13,8 @@ impl MergeOps for Repository {
                 no_ff: options.no_ff,
                 no_commit: options.no_commit,
                 squash: options.squash,
+                strategy: options.strategy,
+                edit: options.edit,
                 target: options.target,
             },
         )
@@ -31,6 +33,20 @@ impl MergeOps for Repository {
             ResetMode::Index => ("", Some(".")),
         };
         crate::commands::reset(self.workdir(), arg, target, path)
+    }
+
+    fn merge_preview(
+        &self,
+        head: &str,
+        rev: &str,
+    ) -> Result<Vec<wagit_domain::types::MergePreviewFile>, GitError> {
+        crate::merge_preview::preview(self.workdir(), head, rev)
+    }
+
+    fn reset_worktree(&self, target: &str) -> Result<(), GitError> {
+        // gix resolves the git directory for a linked worktree too, where
+        // joining `.git` onto the workdir would name a *file*.
+        crate::commands::reset_worktree(self.workdir(), self.gix().git_dir(), target)
     }
 
     fn resolve_conflict(&self, path: &str, how: ConflictResolution) -> Result<(), GitError> {

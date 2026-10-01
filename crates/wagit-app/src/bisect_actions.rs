@@ -13,7 +13,7 @@
 //! `(magit-git-version>= "2.29")`, which any current git is far past -
 //! the same version predicate the rebase popup's own `-p` taught.
 
-use crate::transient::{Command, Step, Switch, TransientAction};
+use crate::transient::{Command, Match, Step, Switch, TransientAction};
 use wagit_domain::GitError;
 use wagit_domain::branch::checkout_candidates;
 use wagit_domain::service::prelude::*;
@@ -21,8 +21,6 @@ use wagit_domain::service::{BisectOptions, BisectStep};
 
 /// Whether `$GIT_DIR/BISECT_LOG` exists - `magit-bisect-in-progress-p`.
 pub type Ctx = bool;
-
-const UNIMPLEMENTED: u8 = 255;
 
 /// The `[Arguments]` group lives *inside* magit's `:if-not
 /// magit-bisect-in-progress-p` subgroup, so it is absent once a session is
@@ -63,40 +61,65 @@ fn bisecting(in_progress: &Ctx) -> bool {
 fn always(_ctx: &Ctx) -> bool {
     true
 }
-fn never(_ctx: &Ctx) -> bool {
-    false
-}
 
 /// `magit-bisect-start-read-args`: the bad revision first, then the good
 /// one. Magit reads both with `magit-read-branch-or-commit`, and narrows
 /// the second with `magit-read-other-branch-or-commit` so it cannot repeat
 /// the first.
-const START_STEPS: &[Step<dyn GitService>] = &[
-    Step {
-        prompt: "Start bisect with bad revision",
-        items: Some(|service, _answers| checkout_candidates(service)),
-        initial: None,
-        prompt_for: None,
-        answered_by: None,
-        choices: None,
-    },
-    Step {
-        prompt: "Good revision",
-        // Narrowed by the first answer, as `magit-read-other-branch-or-commit`
-        // narrows its own.
-        items: Some(|service, answers| {
-            let bad = answers.first().cloned().unwrap_or_default();
-            checkout_candidates(service)
-                .into_iter()
-                .filter(|candidate| *candidate != bad)
-                .collect()
-        }),
-        initial: None,
-        prompt_for: None,
-        answered_by: None,
-        choices: None,
-    },
-];
+const BAD_STEP: Step<dyn GitService, Ctx> = Step {
+    require_match: Match::NonEmpty,
+    prompt: "Start bisect with bad revision",
+    items: Some(|service, _ctx, _answers| checkout_candidates(service)),
+    initial: None,
+    prompt_for: None,
+    answered_by: None,
+    answered_by_ctx: None,
+    choices: None,
+};
+
+const GOOD_STEP: Step<dyn GitService, Ctx> = Step {
+    require_match: Match::NonEmpty,
+    prompt: "Good revision",
+    // Narrowed by the first answer, as `magit-read-other-branch-or-commit`
+    // narrows its own.
+    items: Some(|service, _ctx, answers| {
+        let bad = answers.first().cloned().unwrap_or_default();
+        checkout_candidates(service)
+            .into_iter()
+            .filter(|candidate| *candidate != bad)
+            .collect()
+    }),
+    initial: None,
+    prompt_for: None,
+    answered_by: None,
+    answered_by_ctx: None,
+    choices: None,
+};
+
+const START_STEPS: &[Step<dyn GitService, Ctx>] = &[BAD_STEP, GOOD_STEP];
+
+/// `(read-shell-command "Bisect shell command: ")`, which is free text -
+/// the answer is a shell line, not a revision.
+const SCRIPT_STEP: Step<dyn GitService, Ctx> = Step {
+    require_match: Match::Free,
+    prompt: "Bisect shell command",
+    items: None,
+    initial: None,
+    prompt_for: None,
+    answered_by: None,
+    answered_by_ctx: None,
+    choices: None,
+};
+
+/// `magit-bisect-run`'s `interactive` reads the start arguments *first*
+/// and the command after: `(let ((args (and (not in-progress) (start-read-args))))
+/// (cons (read-shell-command ...) args))` binds `args` before the `cons`
+/// is built, so bad and good are asked before the script.
+const START_SCRIPT_STEPS: &[Step<dyn GitService, Ctx>] = &[BAD_STEP, GOOD_STEP, SCRIPT_STEP];
+
+/// Mid-session there is nothing to start, so only the script is read -
+/// `git bisect run`'s ordinary meaning.
+const RUN_SCRIPT_STEPS: &[Step<dyn GitService, Ctx>] = &[SCRIPT_STEP];
 
 macro_rules! step_row {
     ($key:literal, $help:literal, $step:expr) => {
@@ -130,27 +153,57 @@ pub const ACTIONS: &[TransientAction<dyn GitService, Ctx, GitError>] = &[
             },
         },
     },
-    // `magit-bisect-run` hands a shell script to `git bisect run`. wagit
-    // runs `git` directly and has no shell to hand it to - the same wall
-    // the run popup's `s`/`S` rows describe.
+    // `magit-bisect-run` before a session exists: start, then run.
     TransientAction {
         key: "s",
         group: "Actions",
         help: "Start script",
         available: idle,
-        enabled: never,
-        command: Command::Dispatch(UNIMPLEMENTED),
+        enabled: always,
+        command: Command::Steps {
+            steps: START_SCRIPT_STEPS,
+            on_submit: |service, _ctx, options, answers| {
+                let [bad, good, cmdline] = answers else {
+                    return Ok(());
+                };
+                if bad.is_empty() || good.is_empty() || cmdline.trim().is_empty() {
+                    return Ok(());
+                }
+                wagit_domain::bisect::run_script(
+                    service,
+                    Some((bad, good)),
+                    &options_from(options),
+                    cmdline,
+                )
+            },
+        },
     },
     step_row!("B", "Bad", BisectStep::Bad),
     step_row!("g", "Good", BisectStep::Good),
     step_row!("k", "Skip", BisectStep::Skip),
     step_row!("r", "Reset", BisectStep::Reset),
+    // The same command with a session already under way, so there is
+    // nothing to start and the switches that would have started it are
+    // gone with the `[Arguments]` group.
     TransientAction {
         key: "s",
         group: "Actions",
         help: "Run script",
         available: bisecting,
-        enabled: never,
-        command: Command::Dispatch(UNIMPLEMENTED),
+        enabled: always,
+        command: Command::Steps {
+            steps: RUN_SCRIPT_STEPS,
+            on_submit: |service, _ctx, _options, answers| {
+                let Some(cmdline) = answers.first().filter(|line| !line.trim().is_empty()) else {
+                    return Ok(());
+                };
+                wagit_domain::bisect::run_script(
+                    service,
+                    None,
+                    &wagit_domain::service::BisectOptions::default(),
+                    cmdline,
+                )
+            },
+        },
     },
 ];

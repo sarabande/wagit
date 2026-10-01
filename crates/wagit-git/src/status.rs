@@ -5,11 +5,15 @@
 //! for the index-vs-worktree (unstaged) and HEAD-tree-vs-index (staged)
 //! comparisons, plus untracked files from its directory walk.
 //!
-//! Rename/copy tracking is on for both sides: gix defaults it on already
-//! for the staged (tree-vs-index) side (matching git's own
-//! `status.renames`/`diff.renames` config), and it's explicitly enabled
-//! here for the unstaged (index-vs-worktree) side, where gix defaults it
-//! off.
+//! Rename/copy tracking is on for both sides, from two different sources.
+//! The staged (tree-vs-index) side reads git's own `status.renames`/
+//! `diff.renames` config, as gix defaults to doing - unless `-M`/`-C` is
+//! set, which overrides it (#153; until then this comment claimed the
+//! config was read while the code beneath it always overrode it, the
+//! shape #126/#152 found in the neighbouring tree-to-tree walk). The
+//! unstaged (index-vs-worktree) side has no such config to read at all -
+//! gix defaults it off entirely - so it is unconditionally turned on here
+//! at git's own default threshold, with no divergence to speak of.
 
 use std::path::Path;
 
@@ -75,6 +79,26 @@ fn branch(repo: &gix::Repository, repo_path: &Path) -> Result<Branch, GitError> 
         .map(|(_, id)| crate::refs::commit_summary(repo, *id))
         .transpose()?;
 
+    // Read once: `next_tag_with_distance` needs the current tag's name to
+    // apply magit's "the next tag is not the current one" rule.
+    //
+    // **Skipped entirely on an unborn `HEAD`**, as magit skips it:
+    // `magit-insert-status-headers` takes the "In the beginning there was
+    // darkness" branch and never reaches `magit-insert-tags-header`.
+    // Nothing rendered differs - `header_lines` returns that one line and
+    // reads neither field - but both `describe` calls are doomed before
+    // the first commit, and this runs on every refresh.
+    let (tag, next_tag) = if head_id.is_none() {
+        (None, None)
+    } else {
+        let tag = crate::commands::current_tag_with_distance(repo_path);
+        let next = crate::commands::next_tag_with_distance(
+            repo_path,
+            tag.as_ref().map(|t| t.tag.as_str()),
+        );
+        (tag, next)
+    };
+
     Ok(Branch {
         name,
         unborn: head_id.is_none(),
@@ -86,7 +110,8 @@ fn branch(repo: &gix::Repository, repo_path: &Path) -> Result<Branch, GitError> 
         upstream_rebase: crate::refs::upstream_uses_rebase(repo),
         push_remote: push_ref.map(|(name, _)| name.shorten().to_string()),
         push_summary,
-        tag: crate::commands::describe_tags(repo_path),
+        tag,
+        next_tag,
     })
 }
 
@@ -329,6 +354,22 @@ fn tree_index_entry(
             entry_mode,
             ..
         } => {
+            // A gitlink here hits the identical `blob_text`-on-a-commit
+            // hazard `log::entry_from_tree_change` fixed for the
+            // tree-vs-tree side (#71) - staging a submodule pointer bump
+            // (`git add <submodule>`) crashed `status()`/`App::new`
+            // outright before this guard existed, since a submodule's
+            // recorded pointer is a commit object with no blob to read.
+            if entry_mode.is_submodule() {
+                return Ok(crate::log::gitlink_entry(
+                    args,
+                    ChangeKind::Added,
+                    &location,
+                    None,
+                    None,
+                    Some(&id.to_hex().to_string()),
+                ));
+            }
             let new = crate::refs::blob_text(repo, id.into_owned())?;
             Ok(FileEntry {
                 path: location.into_owned().to_string(),
@@ -344,6 +385,16 @@ fn tree_index_entry(
             entry_mode,
             ..
         } => {
+            if entry_mode.is_submodule() {
+                return Ok(crate::log::gitlink_entry(
+                    args,
+                    ChangeKind::Deleted,
+                    &location,
+                    None,
+                    Some(&id.to_hex().to_string()),
+                    None,
+                ));
+            }
             let old = crate::refs::blob_text(repo, id.into_owned())?;
             Ok(FileEntry {
                 path: location.into_owned().to_string(),
@@ -360,6 +411,16 @@ fn tree_index_entry(
             entry_mode,
             ..
         } => {
+            if entry_mode.is_submodule() {
+                return Ok(crate::log::gitlink_entry(
+                    args,
+                    ChangeKind::Modified,
+                    &location,
+                    None,
+                    Some(&previous_id.to_hex().to_string()),
+                    Some(&id.to_hex().to_string()),
+                ));
+            }
             let old = crate::refs::blob_text(repo, previous_id.into_owned())?;
             let new = crate::refs::blob_text(repo, id.into_owned())?;
             Ok(FileEntry {
@@ -379,6 +440,25 @@ fn tree_index_entry(
             entry_mode,
             ..
         } => {
+            // Not known to be reachable - see `log::gitlink_entry`'s own
+            // doc comment on why gix's rewrite detection has no content
+            // to pair a gitlink by - but guarded for the same reason the
+            // three arms above are.
+            if entry_mode.is_submodule() {
+                let kind = if copy {
+                    ChangeKind::Copied
+                } else {
+                    ChangeKind::Renamed
+                };
+                return Ok(crate::log::gitlink_entry(
+                    args,
+                    kind,
+                    &location,
+                    Some(&source_location),
+                    Some(&source_id.to_hex().to_string()),
+                    Some(&id.to_hex().to_string()),
+                ));
+            }
             let old = crate::refs::blob_text(repo, source_id.into_owned())?;
             let new = crate::refs::blob_text(repo, id.into_owned())?;
             Ok(FileEntry {
@@ -396,30 +476,35 @@ fn tree_index_entry(
     }
 }
 
-/// Working-tree state, split the way magit's status buffer shows it.
+/// `d w`: a revision against the working tree - staged and unstaged change
+/// as one diff, which is what makes it different from the status buffer's
+/// two separate sections.
 ///
-/// A conflicted path is returned **twice** - once in `unstaged` carrying
-/// its combined diff, once in `staged` as a bare row - because that is what
-/// magit does, and the two entries mean different things: the worktree
-/// content that still has markers in it, and the index that still holds
-/// three stages. It has no section of its own; magit has no "Unmerged
-/// changes" section, and wagit's had a name that collided with its own
-/// "Unmerged into <upstream>" heading for unpushed commits.
+/// **`rev` is the base, and `None` means `HEAD`.** That is magit's own
+/// shape rather than a convenience: `magit-diff-working-tree` is
+/// `(magit-diff-setup-buffer (or rev "HEAD") nil args files 'committed)`
+/// (magit-diff.el:1456), so the working-tree diff has always been "the
+/// tree against *a* revision" with `HEAD` as its default. `d r` with a
+/// bare revision typed into it reaches the identical
+/// `magit-diff-setup-buffer` call by way of `magit-diff-range`, which is
+/// why it is this read rather than a tree-to-tree one.
 ///
-/// A path deleted on one side has no worktree content, so it appears only
-/// under `staged` - `both.txt` in a `UD` conflict, for instance.
-/// `d w`: HEAD against the working tree - staged and unstaged change as
-/// one diff, which is what makes it different from the status buffer's two
-/// separate sections.
-///
-/// Magit gets this from `git diff HEAD`. Here the *paths* come from the
+/// Magit gets this from `git diff <rev>`. Here the *paths* come from the
 /// status wagit already computes, which is also what keeps untracked files
-/// out of it (they aren't in `git diff HEAD` either); each path's content
-/// is then compared HEAD-blob against worktree file, so a path that is
+/// out of it (they aren't in `git diff <rev>` either); each path's content
+/// is then compared base-blob against worktree file, so a path that is
 /// staged *and* further modified reports one entry covering both, rather
 /// than one entry per section.
+///
+/// **A named revision contributes paths of its own**, and the status read
+/// cannot supply them: its paths are HEAD-relative, so a file that changed
+/// between `rev` and `HEAD` but is clean on disk is absent from it and
+/// present in `git diff <rev>`. With no revision the base *is* `HEAD` and
+/// that second walk is skipped rather than being a diff of a tree against
+/// itself.
 pub fn diff_worktree(
     repository: &crate::Repository,
+    rev: Option<&str>,
     args: &DiffArgs,
 ) -> Result<Vec<FileEntry>, GitError> {
     let repo = repository.gix();
@@ -431,22 +516,51 @@ pub fn diff_worktree(
         .chain(&unstaged)
         .map(|entry| entry.path.clone())
         .collect();
-    paths.sort();
-    paths.dedup();
 
     let head_tree = repo
         .head_commit()
         .ok()
         .and_then(|commit| commit.tree().ok());
+    let named_tree = rev
+        .map(|rev| crate::refs::rev_tree(repo, rev))
+        .transpose()?;
+
+    if let Some(base) = named_tree.as_ref() {
+        // An unborn `HEAD` has no tree, and skipping the walk on that
+        // account made `d r <rev>` report that the revision and the
+        // working tree agree when the revision holds files the tree does
+        // not have - a loud failure (the old `Range` arm could not resolve
+        // `HEAD` and said so) traded for a silent lie. That trade is one
+        // this codebase has refused before, and a repository with no
+        // commits yet is a state wagit renders rather than declines.
+        // `commit_diff` already uses the empty tree for a missing side.
+        let empty = repo.empty_tree();
+        let head = head_tree.as_ref().unwrap_or(&empty);
+        // `tree_paths` is `tree_diff`'s own walk with the blob reads and
+        // hunk computation skipped - every path it reports is re-read
+        // below against the *working tree*, so a hunk built here against
+        // `HEAD` would be discarded entry for entry (#120).
+        //
+        // **Not a second, cheaper walk** - why that distinction is
+        // load-bearing, and what #120's reverted first attempt lost by
+        // ignoring it, is `log::Detail`'s doc. Stated there and not here:
+        // a review of this very change found the account written three
+        // times over and already disagreeing with itself.
+        paths.extend(crate::log::tree_paths(args, repo, base, head)?);
+    }
+
+    paths.sort();
+    paths.dedup();
+
+    let base_tree = named_tree.as_ref().or(head_tree.as_ref());
 
     paths
         .into_iter()
         .map(|path| {
-            let head_entry = head_tree
-                .as_ref()
-                .and_then(|tree| tree.lookup_entry_by_path(&path).ok().flatten());
-            let head_mode = head_entry.as_ref().map(|entry| tree_mode(entry.mode()));
-            let old = head_entry
+            let base_entry =
+                base_tree.and_then(|tree| tree.lookup_entry_by_path(&path).ok().flatten());
+            let head_mode = base_entry.as_ref().map(|entry| tree_mode(entry.mode()));
+            let old = base_entry
                 .map(|entry| crate::refs::blob_text(repo, entry.object_id()))
                 .transpose()?;
             let worktree_path = repo_path.join(&path);
@@ -470,19 +584,38 @@ pub fn diff_worktree(
                 (ChangeKind::Deleted, Some(head_mode)) => head_mode,
                 _ => worktree_mode(repo_path, &path),
             };
-            Ok(FileEntry {
+            let hunks = crate::diff::hunks_from_texts(
+                old.as_deref().unwrap_or_default(),
+                new.as_deref().unwrap_or_default(),
+                args,
+            );
+            // `git diff <rev>` reports a path only when the two sides
+            // actually differ, and equal content at an equal mode is not a
+            // difference. A named base can offer such a path from *both*
+            // sources at once - it differs from `HEAD`, so the status read
+            // lists it, and it differs between the base and `HEAD`, so the
+            // tree walk lists it too - and yet compare equal here, which
+            // is a file changed since the base and put back on disk to
+            // what the base holds.
+            //
+            // A mode-only change survives: git reports a chmod with no
+            // content hunks, so emptiness alone is not the test. Nor is
+            // this confined to a named base - staging a change and then
+            // restoring the worktree reaches it with `rev` at `None`, and
+            // `d w` listed a hunkless row there before this.
+            if kind == ChangeKind::Modified && hunks.is_empty() && head_mode == Some(mode) {
+                return Ok(None);
+            }
+            Ok(Some(FileEntry {
                 path,
                 old_path: None,
                 kind,
                 mode,
-                hunks: crate::diff::hunks_from_texts(
-                    old.as_deref().unwrap_or_default(),
-                    new.as_deref().unwrap_or_default(),
-                    args,
-                ),
-            })
+                hunks,
+            }))
         })
-        .collect()
+        .collect::<Result<Vec<_>, GitError>>()
+        .map(|entries| entries.into_iter().flatten().collect())
 }
 
 /// The status buffer's own read, at magit's section defaults.
@@ -490,8 +623,16 @@ pub fn diff_worktree(
 /// The status sections and a diff buffer keep *separate* argument sets in
 /// magit, so this deliberately does not consult a diff buffer's - see
 /// [`status_with`], which the `RET`-on-a-header reads go through.
+///
+/// `diff.algorithm` is not one of those arguments and so is not kept
+/// apart: magit's two sets are both empty of it, and both buffers get
+/// whatever the repository configures, so the defaults are resolved here
+/// exactly as the port resolves a diff buffer's.
 pub fn status(repository: &crate::Repository) -> Result<StatusRead, GitError> {
-    status_with(repository, &DiffArgs::default())
+    status_with(
+        repository,
+        &crate::diff::resolved(repository, &DiffArgs::default())?,
+    )
 }
 
 /// A sparse index is one gix cannot diff at all, so *every* status read
@@ -543,6 +684,18 @@ fn explain_if_sparse(repository: &crate::Repository, err: GitError) -> GitError 
     ))
 }
 
+/// Working-tree state, split the way magit's status buffer shows it.
+///
+/// A conflicted path is returned **twice** - once in `unstaged` carrying
+/// its combined diff, once in `staged` as a bare row - because that is what
+/// magit does, and the two entries mean different things: the worktree
+/// content that still has markers in it, and the index that still holds
+/// three stages. It has no section of its own; magit has no "Unmerged
+/// changes" section, and wagit's had a name that collided with its own
+/// "Unmerged into <upstream>" heading for unpushed commits.
+///
+/// A path deleted on one side has no worktree content, so it appears only
+/// under `staged` - `both.txt` in a `UD` conflict, for instance.
 pub fn status_with(
     repository: &crate::Repository,
     args: &DiffArgs,
@@ -563,9 +716,25 @@ fn collect_status(repository: &crate::Repository, args: &DiffArgs) -> Result<Sta
     let items = repo
         .status(gix::progress::Discard)
         .map_err(wrap)?
-        // Unlike the staged (tree-vs-index) side, gix defaults this to off;
-        // `Rewrites::default()` matches git's own default rename detection.
-        .index_worktree_rewrites(Some(gix::diff::Rewrites::default()))
+        // Unlike the staged (tree-vs-index) side, gix defaults this to
+        // off; the baseline is git's own default rename detection, which
+        // `-M`/`-C` then move - see `diff::rewrites`. There is no
+        // `diff.renames`-equivalent config for this comparison at all
+        // (gix's own doc on `index_worktree_rewrites` says so plainly),
+        // so an unconditional override is not a divergence here the way
+        // it was for the staged side below.
+        .index_worktree_rewrites(Some(crate::diff::rewrites(args)))
+        // The staged side, called only when `-M`/`-C` is actually set
+        // (#153, mirroring #152's identical fix in `log.rs`'s
+        // `tree_changes`). `TrackRenames::AsConfigured` - gix's own
+        // default - reads `status.renames` then `diff.renames`
+        // correctly; `Given(rewrites(args))` replaced that reading
+        // unconditionally, which is the bug #152's review found here.
+        .tree_index_track_renames(if args.renames.is_some() || args.copies.is_some() {
+            gix::status::tree_index::TrackRenames::Given(crate::diff::rewrites(args))
+        } else {
+            gix::status::tree_index::TrackRenames::AsConfigured
+        })
         .into_iter(Vec::<gix::bstr::BString>::new())
         .map_err(wrap)?;
     for item in items {
@@ -595,6 +764,54 @@ fn collect_status(repository: &crate::Repository, args: &DiffArgs) -> Result<Sta
         if !entry.hunks.is_empty() {
             unstaged.push(entry);
         }
+    }
+    // `-C` swallows a copy source's own modification in gix - see
+    // `diff::restore_copy_sources`. Both sides can carry a copy, so both
+    // are repaired.
+    let without_copies = || {
+        collect_status(
+            repository,
+            &DiffArgs {
+                copies: None,
+                // Forces the retry onto the switch path in the staged
+                // call above even when the primary read deferred to
+                // `diff.renames` (#153, the same care #152's `log.rs` fix
+                // needed). Deferring to config a second time would let
+                // `diff.renames = copies` silently re-enable exactly what
+                // this retry exists to turn off - see that fix's own
+                // comment for why `unwrap_or_default` (git's own 50%
+                // rename threshold) can't diverge from what the primary
+                // read actually used.
+                renames: Some(args.renames.unwrap_or_default()),
+                ..args.clone()
+            },
+        )
+    };
+    // Removing that one field turns into a stack overflow rather than a
+    // quiet regression, confirmed by mutation-testing it: with the staged
+    // side's own repair unconditional (below) and this deferring to
+    // config again, a `diff.renames = copies` machine has the retry
+    // re-detect the same copy, re-swallow the same source, and re-invoke
+    // `without_copies()` from *inside* the recursive `collect_status` -
+    // forever, since nothing about the args changes between levels. With
+    // the field forced, the retry's own `copies: None` makes its own
+    // repair step's `swallowed` check empty, so recursion is exactly one
+    // level deep.
+    // The unstaged side's copies are switch-only - `index_worktree_
+    // rewrites` above has no config path to defer to - so it keeps the
+    // cheap gate. The staged side's are not, since #153: config alone can
+    // now produce a copy with no switch set, and there is no way to
+    // predict that without looking at what the read actually found. So
+    // it runs unconditionally, relying on `restore_copy_sources`'s own
+    // early exit ("nothing swallowed") to make that free on the common
+    // path rather than trying to re-derive the config's own answer here.
+    staged = crate::diff::restore_copy_sources(staged, || {
+        without_copies().map(|(_, _, _, staged)| staged)
+    })?;
+    if args.copies.is_some() {
+        unstaged = crate::diff::restore_copy_sources(unstaged, || {
+            without_copies().map(|(_, _, unstaged, _)| unstaged)
+        })?;
     }
     staged.sort_by(|a, b| a.path.cmp(&b.path));
     unstaged.sort_by(|a, b| a.path.cmp(&b.path));

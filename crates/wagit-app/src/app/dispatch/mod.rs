@@ -9,10 +9,26 @@
 //! identifies which - so they route through `prompt_confirm` first, ahead
 //! of the per-variant table below.
 //!
-//! Fifteen `Modal` variants (`Commit`, `Push`, `Merge`, `Reset`, `Bisect`,
-//! `Gitignore`, `PatchCreate`, `PatchApply`, `SubtreeImport`,
-//! `SubtreeExport`, `Tag`, `Rebase`, `CherryPick`, `Revert`, `Run`) never
-//! appear here at all: every row in those popups is `Command::Immediate`/
+//! **One handler per `Modal` variant, and therefore one table per
+//! handler.** A dispatch tag is a row id relative to the table that issued
+//! it, and tables number independently, so ids collide across tables
+//! routinely. Those collisions are inert *because* this match sends each
+//! variant somewhere different, and two tables' ids never reach the same
+//! `if tag ==` ladder. Merging two arms to save a function reintroduces the
+//! ambiguity and forces the handler to re-derive which popup asked by
+//! inspecting `self.modal` - which the sync popups' handler did until
+//! 2026-09-07. Give a new variant its own arm.
+//!
+//! Which pairs actually collide is deliberately not listed here: it is a
+//! fact about numbering that changes whenever a row is added, and a copy
+//! of it in a comment is a copy that goes stale. The worked examples live
+//! in the project's architecture notes.
+//!
+//! Some `Modal` variants never produce a tag at all - as of this writing
+//! `Commit`, `Reset`, `Bisect`, `Gitignore`, `Sparse`, `PatchCreate`,
+//! `PatchApply`, `SubtreeImport`, `SubtreeExport`, `Revert` and `Run`,
+//! which is whatever the `unhandled` arms below say and not this sentence:
+//! every row in those popups is `Command::Immediate`/
 //! `NeedsInput`/`NeedsSelection`/`Steps`, which runs its own `on_submit`
 //! directly inside the `Transient`/`Prompt` engine and never produces a tag
 //! for this function to see. They still get their own match arms below
@@ -23,24 +39,36 @@
 
 mod branch;
 mod clone;
+mod default_branch;
 mod diff;
 mod help;
 mod jump;
 mod log;
+mod margin;
+mod merge;
+mod mergetool;
 mod notes;
 mod patch;
 mod prompt_confirm;
-mod push_pull;
+mod rebase;
 mod remote;
+mod revision_jump;
+mod sequence;
 mod show_refs;
 mod stash;
 mod submodule;
 mod subtree;
+mod sync;
+#[path = "tag.rs"]
+mod tag_popup;
 mod worktree;
 
 use super::App;
 use crate::modal::Modal;
 use wagit_domain::GitError;
+
+pub(crate) use rebase::Pending as PendingRebase;
+pub(crate) use sequence::Args as CherryArgs;
 
 /// The wrap-to-unset cycling algorithm every `magit--git-variable:choices`
 /// row shares: the choice *after* the current one, wrapping to unset past
@@ -91,6 +119,8 @@ impl App {
             }
             Some(Modal::Worktree(_)) => worktree::dispatch(self, tag, &answers),
             Some(Modal::Jump(_)) => jump::dispatch(self, tag),
+            Some(Modal::RevisionJump(_)) => revision_jump::dispatch(self, tag),
+            Some(Modal::MarginSettings(_)) => margin::dispatch(self, tag),
             Some(Modal::Diff(_)) => diff::dispatch_diff(self, tag, &answers),
             Some(Modal::DiffRefresh(_)) => diff::dispatch_refresh(self, tag),
             Some(Modal::Remote(_)) | Some(Modal::RemoteConfigure(_)) => {
@@ -99,7 +129,8 @@ impl App {
             Some(Modal::Branch(_)) | Some(Modal::BranchConfigure(_)) => {
                 branch::dispatch(self, tag, answers)
             }
-            Some(Modal::Fetch(_)) | Some(Modal::Pull(_)) => push_pull::dispatch(self, tag),
+            Some(Modal::Fetch(_)) => sync::dispatch_fetch(self, tag),
+            Some(Modal::Pull(_)) => sync::dispatch_pull(self, tag),
             Some(Modal::Notes(_)) => notes::dispatch(self, tag, &answers),
             Some(Modal::Clone(_)) => clone::dispatch(self, tag, answers),
             Some(Modal::Patch(_)) => patch::dispatch_patch(self, tag),
@@ -107,27 +138,63 @@ impl App {
             Some(Modal::Subtree(_)) => subtree::dispatch(self, tag),
             Some(Modal::Submodule(_)) => submodule::dispatch(self, tag, &answers),
             Some(Modal::ShowRefs(_)) => show_refs::dispatch(self, tag, &answers),
-            Some(Modal::Help(_)) => help::dispatch(self, tag),
+            Some(Modal::Help(_)) => help::dispatch(self, tag, &answers),
             Some(Modal::LogRefresh(_)) => log::dispatch_refresh(self, tag),
-            Some(Modal::LogMenu(_)) => log::dispatch_menu(self, tag),
+            Some(Modal::LogMenu(_)) => log::dispatch_menu(self, tag, answers),
+            Some(Modal::Shortlog(_)) => log::dispatch_shortlog(self, tag, answers),
             Some(Modal::Stash(_)) => stash::dispatch(self, tag),
             Some(Modal::Commit(_)) => unhandled("commit", tag),
-            Some(Modal::Push(_)) => unhandled("push", tag),
-            Some(Modal::Merge(_)) => unhandled("merge", tag),
+            Some(Modal::Push(_)) => sync::dispatch_push(self, tag),
+            Some(Modal::Merge(_)) => merge::dispatch(self, tag, answers),
+            Some(Modal::Mergetool(_)) => mergetool::dispatch(self, tag, answers),
             Some(Modal::Reset(_)) => unhandled("reset", tag),
             Some(Modal::Bisect(_)) => unhandled("bisect", tag),
             Some(Modal::Gitignore(_)) => unhandled("gitignore", tag),
+            Some(Modal::Sparse(_)) => unhandled("sparse", tag),
             Some(Modal::PatchCreate(_)) => unhandled("patch-create", tag),
             Some(Modal::PatchApply(_)) => unhandled("patch-apply", tag),
             Some(Modal::SubtreeImport(_)) => unhandled("subtree-import", tag),
             Some(Modal::SubtreeExport(_)) => unhandled("subtree-export", tag),
-            Some(Modal::Tag(_)) => unhandled("tag", tag),
-            Some(Modal::Rebase(_)) => unhandled("rebase", tag),
-            Some(Modal::CherryPick(_)) => unhandled("cherry-pick", tag),
+            Some(Modal::Tag(_)) => tag_popup::dispatch(self, tag, answers),
+            Some(Modal::Rebase(_)) => rebase::dispatch(self, tag, answers),
+            Some(Modal::CherryPick(_)) => sequence::dispatch(self, tag, answers),
             Some(Modal::Revert(_)) => unhandled("revert", tag),
-            Some(Modal::Run(_)) => unhandled("run", tag),
+            // `! m` is the run popup's one dispatching row: under a
+            // prefix it opens the settings group, and otherwise reads a
+            // file (#155). Every other row here runs through the engine.
+            Some(Modal::Run(_)) => {
+                if tag == crate::run_actions::OPEN_MERGETOOL {
+                    let prefixed = self.prefix_arg();
+                    self.modal = None;
+                    return if prefixed {
+                        self.modal = Some(Modal::mergetool_transient());
+                        Ok(())
+                    } else {
+                        self.read_file_then_mergetool(None)
+                    };
+                }
+                unhandled("run", tag)
+            }
             None => Ok(()),
         }
+    }
+
+    /// The commit a `magit-log-select` buffer just picked, handed back to
+    /// the row that asked for it (#121).
+    ///
+    /// `magit-log-select-pick` calls the buffer-local pick *function*;
+    /// wagit's buffer carries a dispatch tag instead, so this is that
+    /// call - the same entry the row's own `Command::Dispatch` reaches,
+    /// with the commit supplied as the answer it would otherwise have
+    /// collected from a picker. Only rebase rows open a selection today,
+    /// which is why this routes there rather than through a table.
+    pub(crate) fn dispatch_picked_commit(
+        &mut self,
+        tag: u8,
+        commit: String,
+        options: crate::transient::Options,
+    ) -> Result<(), GitError> {
+        rebase::picked(self, tag, commit, options)
     }
 }
 

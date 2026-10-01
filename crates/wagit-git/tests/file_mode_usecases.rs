@@ -123,7 +123,7 @@ fn a_worktree_only_executable_is_classified_from_the_filesystem() {
 
     let service = Repository::open(repo.path()).expect("open repo");
     let entries = service
-        .diff_worktree(&Default::default())
+        .diff_worktree(None, &Default::default())
         .expect("diff_worktree");
 
     let entry = |path: &str| {

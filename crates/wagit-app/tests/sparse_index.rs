@@ -11,7 +11,7 @@
 
 mod support;
 
-use support::{init_repo, run};
+use support::{TestDriver, init_repo, new_driver, run};
 
 use wagit_app::{App, Key};
 use wagit_domain::service::prelude::*;
@@ -57,9 +57,10 @@ fn status_text(app: &App) -> String {
 fn a_repository_sparsified_mid_session_explains_itself_on_refresh() {
     let repo = init_repo();
     let mut app = new_app(repo.path());
+    let mut driver = new_driver(repo.path());
     sparsify(repo.path());
 
-    app.handle_key(Key::char('g'));
+    driver.press(&mut app, Key::char('g'));
 
     let message = status_text(&app);
     assert!(
@@ -85,9 +86,10 @@ fn a_repository_sparsified_mid_session_explains_itself_on_refresh() {
 fn the_remedy_stands_on_its_own_line_and_carries_no_error_prefix() {
     let repo = init_repo();
     let mut app = new_app(repo.path());
+    let mut driver = new_driver(repo.path());
     sparsify(repo.path());
 
-    app.handle_key(Key::char('g'));
+    driver.press(&mut app, Key::char('g'));
     let message = status_text(&app);
 
     assert!(

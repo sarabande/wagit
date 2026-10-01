@@ -3,7 +3,7 @@
 
 mod support;
 
-use support::{init_repo, run};
+use support::{TestDriver, init_repo, new_driver, run};
 
 use wagit_app::{App, Key, KeyCode};
 use wagit_domain::service::prelude::*;
@@ -20,9 +20,9 @@ fn key(c: char) -> Key {
     Key::char(c)
 }
 
-fn type_text(app: &mut App, text: &str) {
+fn type_text(driver: &mut TestDriver, app: &mut App, text: &str) {
     for c in text.chars() {
-        app.handle_key(key(c));
+        driver.press(app, key(c));
     }
 }
 
@@ -77,15 +77,16 @@ fn repo_with_topic() -> tempfile::TempDir {
 fn y_reads_two_branches_and_the_second_excludes_the_first() {
     let repo = repo_with_topic();
     let mut app = new_app(repo.path());
-    app.handle_key(key('Y'));
+    let mut driver = new_driver(repo.path());
+    driver.press(&mut app, key('Y'));
 
     let (question, candidates) = prompt(&app).expect("a picker");
     assert_eq!(question, "Cherry head");
     assert!(candidates.contains(&"topic".to_string()), "{candidates:?}");
     assert!(candidates.contains(&"main".to_string()));
 
-    type_text(&mut app, "topic");
-    app.handle_key(Key::new(KeyCode::Enter));
+    type_text(&mut driver, &mut app, "topic");
+    driver.press(&mut app, Key::new(KeyCode::Enter));
 
     let (question, candidates) = prompt(&app).expect("a second picker");
     assert_eq!(question, "Cherry upstream");
@@ -99,6 +100,32 @@ fn y_reads_two_branches_and_the_second_excludes_the_first() {
         app.view().modal,
         Some(ModalView::Transient { .. })
     ));
+}
+
+/// A bare prompt honours REQUIRE-MATCH exactly as a popup's step does -
+/// the same `Step`s run through both. `magit-read-branch` passes `t`, so a
+/// name that is no branch cannot answer the question, and the prompt stays
+/// on it rather than carrying the text into `git cherry`.
+#[test]
+fn y_refuses_a_head_that_is_not_a_branch() {
+    let repo = repo_with_topic();
+    let mut app = new_app(repo.path());
+    let mut driver = new_driver(repo.path());
+    driver.press(&mut app, key('Y'));
+
+    type_text(&mut driver, &mut app, "no-such-branch");
+    driver.press(&mut app, Key::new(KeyCode::Enter));
+
+    let (question, _) = prompt(&app).expect("still asking");
+    assert_eq!(
+        question, "Cherry head",
+        "the first question, not the second"
+    );
+    assert_eq!(
+        typed(&app).as_deref(),
+        Some("no-such-branch"),
+        "and what was typed is still there to fix"
+    );
 }
 
 /// The second question opens prefilled with the head's upstream, which is
@@ -120,9 +147,11 @@ fn the_upstream_question_is_prefilled_from_the_heads_upstream() {
     run(repo.path(), &["push", "-q", "-u", "origin", "topic"]);
 
     let mut app = new_app(repo.path());
-    app.handle_key(key('Y'));
-    type_text(&mut app, "topic");
-    app.handle_key(Key::new(KeyCode::Enter));
+
+    let mut driver = new_driver(repo.path());
+    driver.press(&mut app, key('Y'));
+    type_text(&mut driver, &mut app, "topic");
+    driver.press(&mut app, Key::new(KeyCode::Enter));
 
     assert_eq!(typed(&app).as_deref(), Some("origin/topic"));
 }
@@ -134,12 +163,13 @@ fn the_upstream_question_is_prefilled_from_the_heads_upstream() {
 fn the_cherry_buffer_lists_what_the_head_has_and_the_upstream_does_not() {
     let repo = repo_with_topic();
     let mut app = new_app(repo.path());
+    let mut driver = new_driver(repo.path());
 
-    app.handle_key(key('Y'));
-    type_text(&mut app, "topic");
-    app.handle_key(Key::new(KeyCode::Enter));
-    type_text(&mut app, "main");
-    app.handle_key(Key::new(KeyCode::Enter));
+    driver.press(&mut app, key('Y'));
+    type_text(&mut driver, &mut app, "topic");
+    driver.press(&mut app, Key::new(KeyCode::Enter));
+    type_text(&mut driver, &mut app, "main");
+    driver.press(&mut app, Key::new(KeyCode::Enter));
 
     let Header::Cherry {
         head,
@@ -177,12 +207,13 @@ fn the_cherry_buffer_lists_what_the_head_has_and_the_upstream_does_not() {
 fn the_cherry_buffer_shows_a_margin_where_the_refs_buffer_does_not() {
     let repo = repo_with_topic();
     let mut app = new_app(repo.path());
+    let mut driver = new_driver(repo.path());
 
-    app.handle_key(key('Y'));
-    type_text(&mut app, "topic");
-    app.handle_key(Key::new(KeyCode::Enter));
-    type_text(&mut app, "main");
-    app.handle_key(Key::new(KeyCode::Enter));
+    driver.press(&mut app, key('Y'));
+    type_text(&mut driver, &mut app, "topic");
+    driver.press(&mut app, Key::new(KeyCode::Enter));
+    type_text(&mut driver, &mut app, "main");
+    driver.press(&mut app, Key::new(KeyCode::Enter));
 
     assert_eq!(
         app.view().margin,
@@ -190,6 +221,7 @@ fn the_cherry_buffer_shows_a_margin_where_the_refs_buffer_does_not() {
             style: wagit_view::MarginStyle::Age,
             details: true,
             author_width: 18,
+            shortstat: false,
         })
     );
     // The rows carry what it needs.
@@ -200,9 +232,9 @@ fn the_cherry_buffer_shows_a_margin_where_the_refs_buffer_does_not() {
     assert!(authored, "a cherry row carries its author and date");
 
     // The refs buffer draws none, on the same kind of row.
-    app.handle_key(key('q'));
-    app.handle_key(key('y'));
-    app.handle_key(key('y'));
+    driver.press(&mut app, key('q'));
+    driver.press(&mut app, key('y'));
+    driver.press(&mut app, key('y'));
     assert_eq!(app.view().margin, None);
 }
 
@@ -213,22 +245,23 @@ fn the_cherry_buffer_shows_a_margin_where_the_refs_buffer_does_not() {
 fn ret_shows_a_cherry_and_q_buries_the_buffer() {
     let repo = repo_with_topic();
     let mut app = new_app(repo.path());
-    app.handle_key(key('Y'));
-    type_text(&mut app, "topic");
-    app.handle_key(Key::new(KeyCode::Enter));
-    type_text(&mut app, "main");
-    app.handle_key(Key::new(KeyCode::Enter));
+    let mut driver = new_driver(repo.path());
+    driver.press(&mut app, key('Y'));
+    type_text(&mut driver, &mut app, "topic");
+    driver.press(&mut app, Key::new(KeyCode::Enter));
+    type_text(&mut driver, &mut app, "main");
+    driver.press(&mut app, Key::new(KeyCode::Enter));
 
-    app.handle_key(key('n'));
+    driver.press(&mut app, key('n'));
     assert!(matches!(app.focused_node(), Some(Node::Cherry { .. })));
-    app.handle_key(Key::new(KeyCode::Enter));
+    driver.press(&mut app, Key::new(KeyCode::Enter));
     let Header::Revision { sha, .. } = app.view().header else {
         panic!("RET opens the revision buffer");
     };
     assert!(!sha.is_empty());
 
-    app.handle_key(key('q'));
-    app.handle_key(key('q'));
+    driver.press(&mut app, key('q'));
+    driver.press(&mut app, key('q'));
     assert!(matches!(app.view().header, Header::Status(_)));
 }
 
@@ -237,11 +270,12 @@ fn ret_shows_a_cherry_and_q_buries_the_buffer() {
 fn g_re_reads_the_cherries() {
     let repo = repo_with_topic();
     let mut app = new_app(repo.path());
-    app.handle_key(key('Y'));
-    type_text(&mut app, "topic");
-    app.handle_key(Key::new(KeyCode::Enter));
-    type_text(&mut app, "main");
-    app.handle_key(Key::new(KeyCode::Enter));
+    let mut driver = new_driver(repo.path());
+    driver.press(&mut app, key('Y'));
+    type_text(&mut driver, &mut app, "topic");
+    driver.press(&mut app, Key::new(KeyCode::Enter));
+    type_text(&mut driver, &mut app, "main");
+    driver.press(&mut app, Key::new(KeyCode::Enter));
     assert_eq!(summaries(&app).len(), 2);
 
     run(repo.path(), &["checkout", "-q", "topic"]);
@@ -250,7 +284,7 @@ fn g_re_reads_the_cherries() {
     run(repo.path(), &["commit", "-q", "-m", "three"]);
     run(repo.path(), &["checkout", "-q", "main"]);
 
-    app.handle_key(key('g'));
+    driver.press(&mut app, key('g'));
     assert_eq!(
         summaries(&app),
         vec!["three".to_string(), "two".to_string(), "one".to_string()]
@@ -262,16 +296,17 @@ fn g_re_reads_the_cherries() {
 fn esc_abandons_the_prompt() {
     let repo = repo_with_topic();
     let mut app = new_app(repo.path());
+    let mut driver = new_driver(repo.path());
 
-    app.handle_key(key('Y'));
-    app.handle_key(Key::new(KeyCode::Esc));
+    driver.press(&mut app, key('Y'));
+    driver.press(&mut app, Key::new(KeyCode::Esc));
     assert!(app.view().modal.is_none());
     assert!(matches!(app.view().header, Header::Status(_)));
 
-    app.handle_key(key('Y'));
-    type_text(&mut app, "topic");
-    app.handle_key(Key::new(KeyCode::Enter));
-    app.handle_key(Key::new(KeyCode::Esc));
+    driver.press(&mut app, key('Y'));
+    type_text(&mut driver, &mut app, "topic");
+    driver.press(&mut app, Key::new(KeyCode::Enter));
+    driver.press(&mut app, Key::new(KeyCode::Esc));
     assert!(app.view().modal.is_none());
     assert!(matches!(app.view().header, Header::Status(_)));
 }

@@ -3,7 +3,7 @@
 
 mod support;
 
-use support::{init_repo, run};
+use support::{TestDriver, init_repo, new_driver, run};
 
 use wagit_app::{App, Key, KeyCode};
 use wagit_domain::service::prelude::*;
@@ -19,18 +19,9 @@ fn key(c: char) -> Key {
     Key::char(c)
 }
 
-fn press(app: &mut App, repo: &std::path::Path, key: Key) {
-    app.handle_key(key);
-    while let Some((job, label)) = app.take_job() {
-        let service: Box<dyn GitService> = Box::new(Repository::open(repo).expect("open repo"));
-        let result = job(service.as_ref());
-        app.job_finished(label, result);
-    }
-}
-
-fn type_text(app: &mut App, text: &str) {
+fn type_text(driver: &mut TestDriver, app: &mut App, text: &str) {
     for c in text.chars() {
-        app.handle_key(key(c));
+        driver.press(app, key(c));
     }
 }
 
@@ -53,8 +44,8 @@ fn switch_state(app: &App) -> Vec<(&'static str, bool)> {
     }
 }
 
-fn ran(app: &mut App, prefix: &str) -> Vec<String> {
-    app.handle_key(key('$'));
+fn ran(driver: &mut TestDriver, app: &mut App, prefix: &str) -> Vec<String> {
+    driver.press(app, key('$'));
     let out = app
         .nodes()
         .iter()
@@ -65,7 +56,7 @@ fn ran(app: &mut App, prefix: &str) -> Vec<String> {
             _ => None,
         })
         .collect();
-    app.handle_key(key('q'));
+    driver.press(app, key('q'));
     out
 }
 
@@ -98,7 +89,8 @@ fn patch_from(repo: &std::path::Path, into: &std::path::Path) -> std::path::Path
 fn the_am_popup_opens_with_three_way_already_on() {
     let repo = init_repo();
     let mut app = new_app(repo.path());
-    app.handle_key(key('w'));
+    let mut driver = new_driver(repo.path());
+    driver.press(&mut app, key('w'));
 
     assert_eq!(
         switch_state(&app),
@@ -134,7 +126,9 @@ fn a_sequence_in_progress_swaps_the_rows() {
     std::fs::write(applying.join("applying"), "").expect("write");
 
     let mut app = new_app(repo.path());
-    app.handle_key(key('w'));
+
+    let mut driver = new_driver(repo.path());
+    driver.press(&mut app, key('w'));
 
     assert_eq!(
         rows(&app),
@@ -157,16 +151,18 @@ fn w_applies_a_patch_file() {
     let patch = patch_from(source.path(), out.path());
 
     let mut app = new_app(target.path());
-    app.handle_key(key('w'));
-    app.handle_key(key('w'));
-    type_text(&mut app, patch.to_str().expect("utf-8 path"));
-    press(&mut app, target.path(), Key::new(KeyCode::Enter));
+
+    let mut driver = new_driver(target.path());
+    driver.press(&mut app, key('w'));
+    driver.press(&mut app, key('w'));
+    type_text(&mut driver, &mut app, patch.to_str().expect("utf-8 path"));
+    driver.press(&mut app, Key::new(KeyCode::Enter));
 
     assert!(
         target.path().join("added.txt").is_file(),
         "the patch is applied"
     );
-    let commands = ran(&mut app, "git am");
+    let commands = ran(&mut driver, &mut app, "git am");
     assert_eq!(commands.len(), 1, "{commands:?}");
     assert!(
         commands[0].starts_with("git am --3way -- "),
@@ -181,13 +177,14 @@ fn w_applies_a_patch_file() {
 fn m_passes_a_maildir_without_the_separator() {
     let repo = init_repo();
     let mut app = new_app(repo.path());
+    let mut driver = new_driver(repo.path());
 
-    app.handle_key(key('w'));
-    app.handle_key(key('m'));
-    type_text(&mut app, "/tmp/nowhere.mbox");
-    press(&mut app, repo.path(), Key::new(KeyCode::Enter));
+    driver.press(&mut app, key('w'));
+    driver.press(&mut app, key('m'));
+    type_text(&mut driver, &mut app, "/tmp/nowhere.mbox");
+    driver.press(&mut app, Key::new(KeyCode::Enter));
 
-    let commands = ran(&mut app, "git am");
+    let commands = ran(&mut driver, &mut app, "git am");
     assert_eq!(
         commands,
         vec!["git am --3way /tmp/nowhere.mbox".to_string()],
@@ -200,18 +197,19 @@ fn m_passes_a_maildir_without_the_separator() {
 fn the_strip_switch_is_appended_to_its_flag() {
     let repo = init_repo();
     let mut app = new_app(repo.path());
+    let mut driver = new_driver(repo.path());
 
-    app.handle_key(key('w'));
-    app.handle_key(key('-'));
-    app.handle_key(key('p'));
-    type_text(&mut app, "2");
-    app.handle_key(Key::new(KeyCode::Enter));
-    app.handle_key(key('m'));
-    type_text(&mut app, "/tmp/nowhere.mbox");
-    press(&mut app, repo.path(), Key::new(KeyCode::Enter));
+    driver.press(&mut app, key('w'));
+    driver.press(&mut app, key('-'));
+    driver.press(&mut app, key('p'));
+    type_text(&mut driver, &mut app, "2");
+    driver.press(&mut app, Key::new(KeyCode::Enter));
+    driver.press(&mut app, key('m'));
+    type_text(&mut driver, &mut app, "/tmp/nowhere.mbox");
+    driver.press(&mut app, Key::new(KeyCode::Enter));
 
     assert_eq!(
-        ran(&mut app, "git am"),
+        ran(&mut driver, &mut app, "git am"),
         vec!["git am --3way -p2 /tmp/nowhere.mbox".to_string()]
     );
 }
@@ -227,11 +225,13 @@ fn continue_refuses_over_unstaged_changes() {
     std::fs::write(repo.path().join("committed.txt"), "dirty\n").expect("write");
 
     let mut app = new_app(repo.path());
-    app.handle_key(key('w'));
-    app.handle_key(key('w'));
+
+    let mut driver = new_driver(repo.path());
+    driver.press(&mut app, key('w'));
+    driver.press(&mut app, key('w'));
 
     assert!(
-        ran(&mut app, "git am").is_empty(),
+        ran(&mut driver, &mut app, "git am").is_empty(),
         "nothing ran; magit checks first"
     );
 }
@@ -246,8 +246,10 @@ fn a_opens_the_plain_patch_prefix_and_applies() {
     let patch = patch_from(source.path(), out.path());
 
     let mut app = new_app(target.path());
-    app.handle_key(key('w'));
-    app.handle_key(key('a'));
+
+    let mut driver = new_driver(target.path());
+    driver.press(&mut app, key('w'));
+    driver.press(&mut app, key('a'));
 
     assert_eq!(
         switch_state(&app),
@@ -256,14 +258,14 @@ fn a_opens_the_plain_patch_prefix_and_applies() {
     );
     assert_eq!(rows(&app), vec![("Actions".to_string(), "a")]);
 
-    app.handle_key(key('-'));
-    app.handle_key(key('i'));
-    app.handle_key(key('a'));
-    type_text(&mut app, patch.to_str().expect("utf-8 path"));
-    press(&mut app, target.path(), Key::new(KeyCode::Enter));
+    driver.press(&mut app, key('-'));
+    driver.press(&mut app, key('i'));
+    driver.press(&mut app, key('a'));
+    type_text(&mut driver, &mut app, patch.to_str().expect("utf-8 path"));
+    driver.press(&mut app, Key::new(KeyCode::Enter));
 
     assert!(target.path().join("added.txt").is_file());
-    let commands = ran(&mut app, "git apply");
+    let commands = ran(&mut driver, &mut app, "git apply");
     assert_eq!(commands.len(), 1, "{commands:?}");
     assert!(
         commands[0].starts_with("git apply --index -- "),

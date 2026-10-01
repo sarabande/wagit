@@ -36,9 +36,11 @@ pub enum ConflictResolution {
 /// A merge, as the merge popup's rows describe it. `target` is the branch
 /// or revision being merged in; the rest are magit's own switches.
 ///
-/// `--ff-only` and `--no-ff` contradict each other and magit lets you
-/// toggle both, so both are passed through - the complaint stays git's to
-/// make, as with pull.
+/// `--ff-only` and `--no-ff` contradict each other, and this layer passes
+/// both through rather than resolving them - the complaint stays git's to
+/// make. Magit's own `magit-merge-plain` does the same with whatever
+/// `transient-args` hands it; what stops the pair arriving at all is the
+/// popup's `:incompatible`, one layer up (`merge_actions::INCOMPATIBLE`).
 pub struct MergeOptions<'a> {
     pub ff_only: bool,
     pub no_ff: bool,
@@ -46,6 +48,17 @@ pub struct MergeOptions<'a> {
     pub no_commit: bool,
     /// Magit's `s`: take the changes without recording a merge commit.
     pub squash: bool,
+    /// `-s --strategy=`. Magit declares this argument once
+    /// (`magit-merge:--strategy`) and the cherry-pick and revert popups
+    /// reference the same one under `=s`, which is why the sequencer's
+    /// options carry a field of the same name.
+    pub strategy: Option<&'a str>,
+    /// `e`, `magit-merge-editmsg`: prepare the message and let the user
+    /// edit it. Unlike every other field here this one decides *how* the
+    /// command runs, not just its argv - git is handed wagit's terminal so
+    /// the editor can use it, which is why a row setting this hands itself
+    /// back to the session rather than running on a worker.
+    pub edit: bool,
     pub target: &'a str,
 }
 
@@ -59,6 +72,24 @@ pub trait MergeOps {
     /// `git merge --abort`.
     fn merge_abort(&self) -> Result<(), crate::GitError>;
     fn reset(&self, mode: ResetMode, target: &str) -> Result<(), crate::GitError>;
+    /// `m p`, `magit-merge-preview`: what merging `rev` into `head` would
+    /// produce, read with the old-style three-argument `git merge-tree`.
+    /// `head` is the current branch, or `HEAD` when it is detached -
+    /// magit's own `(or branch (magit-rev-verify "HEAD"))`.
+    fn merge_preview(
+        &self,
+        head: &str,
+        rev: &str,
+    ) -> Result<Vec<crate::types::MergePreviewFile>, crate::GitError>;
+    /// `X w`, `magit-reset-worktree` - which runs no `git reset` at all.
+    /// `magit-with-temp-index` reads the target's tree into a temporary
+    /// index file and `git checkout-index --all --force` writes *that*
+    /// over the working tree, leaving HEAD and the real index alone.
+    ///
+    /// One method rather than three calls the domain sequences: where the
+    /// temporary index lives, and deleting it whether or not the checkout
+    /// succeeded, are infra's business.
+    fn reset_worktree(&self, target: &str) -> Result<(), crate::GitError>;
     fn resolve_conflict(&self, path: &str, how: ConflictResolution) -> Result<(), crate::GitError>;
     /// Rewrites the conflict region at or after `line` in `path`'s worktree
     /// content, keeping one of the three versions. Line-numbered rather

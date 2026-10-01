@@ -35,12 +35,14 @@ mod refs;
 mod remote;
 mod repo_lifecycle;
 mod sequencer;
+mod sparse;
 mod stash;
 mod status;
 mod submodule;
 mod subtree;
 mod sync;
 mod tag;
+mod wip;
 mod worktree;
 
 pub use bisect::{BisectOps, BisectOptions, BisectStep};
@@ -54,19 +56,21 @@ pub use merge::{ConflictResolution, MergeOps, MergeOptions, ResetMode};
 pub use misc::MiscOps;
 pub use notes::NotesOps;
 pub use patch::PatchOps;
-pub use rebase::{RebaseOps, RebaseOptions};
+pub use rebase::{RebaseMerges, RebaseOps, RebaseOptions};
 pub use refs::RefsOps;
 pub use remote::RemoteOps;
 pub use repo_lifecycle::RepoLifecycleOps;
-pub use sequencer::SequencerOps;
-pub use stash::{StashOps, StashOptions};
+pub use sequencer::{CherryPickOptions, RevertOptions, SequencerOps};
+pub use sparse::SparseCheckoutOps;
+pub use stash::{StashOps, StashOptions, Untracked};
 pub use status::StatusOps;
 pub use submodule::SubmoduleOps;
 pub use subtree::SubtreeOps;
 pub use sync::{
     FetchOptions, FetchTarget, PullOptions, PullTarget, PushOptions, PushTarget, SyncOps,
 };
-pub use tag::TagOps;
+pub use tag::{TagOps, TagOptions};
+pub use wip::WipOps;
 pub use worktree::WorktreeOps;
 
 /// The complete port `wagit-app` programs against. Declares nothing itself -
@@ -82,6 +86,7 @@ pub trait GitService:
     + BranchOps
     + RemoteOps
     + SyncOps
+    + WipOps
     + WorktreeOps
     + MergeOps
     + RebaseOps
@@ -97,6 +102,7 @@ pub trait GitService:
     + SubtreeOps
     + GitignoreOps
     + MiscOps
+    + SparseCheckoutOps
 {
 }
 
@@ -109,6 +115,7 @@ impl<T> GitService for T where
         + BranchOps
         + RemoteOps
         + SyncOps
+        + WipOps
         + WorktreeOps
         + MergeOps
         + RebaseOps
@@ -124,6 +131,7 @@ impl<T> GitService for T where
         + SubtreeOps
         + GitignoreOps
         + MiscOps
+        + SparseCheckoutOps
         + ?Sized
 {
 }
@@ -133,12 +141,17 @@ impl<T> GitService for T where
 /// trait that *declares* a method to be in scope to call it - true even for
 /// an inherited supertrait method on a trait object, the same rule that
 /// makes `Display::fmt` need importing to call through `dyn Error` - so
-/// splitting `GitService` into 22 ports would otherwise force every one of
-/// wagit-app's ~30 consumer files to gain up to 22 individual `use` lines.
+/// splitting `GitService` into per-resource ports would otherwise force
+/// every one of wagit-app's ~30 consumer files to gain one `use` line per
+/// port it touches. Deliberately uncounted: an exact number here goes
+/// stale the moment a port is added, which is what happened to the "22"
+/// this sentence used to carry - the same failure mode issue #11 swept out
+/// of the parity notes.
 pub mod prelude {
     pub use super::{
         BisectOps, BranchOps, CommitOps, ConfigOps, DiffOps, FileOps, GitService, GitignoreOps,
         MergeOps, MiscOps, NotesOps, PatchOps, RebaseOps, RefsOps, RemoteOps, RepoLifecycleOps,
-        SequencerOps, StashOps, StatusOps, SubmoduleOps, SubtreeOps, SyncOps, TagOps, WorktreeOps,
+        SequencerOps, SparseCheckoutOps, StashOps, StatusOps, SubmoduleOps, SubtreeOps, SyncOps,
+        TagOps, WipOps, WorktreeOps,
     };
 }

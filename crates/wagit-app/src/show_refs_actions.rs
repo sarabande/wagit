@@ -26,7 +26,7 @@
 //! `:key "v"` and `:description "Change verbosity"`; the layout entry
 //! overrides both, so here it is `r` with magit's longer wording.
 
-use crate::transient::{Command, Options, Switch, TransientAction};
+use crate::transient::{Command, Match, Options, Switch, TransientAction};
 use wagit_domain::GitError;
 use wagit_domain::service::prelude::*;
 use wagit_domain::types::RefArgs;
@@ -197,11 +197,13 @@ pub const ACTIONS: &[TransientAction<dyn GitService, Ctx, GitError>] = &[
     },
 ];
 
-const OTHER_STEPS: &[crate::transient::Step<dyn GitService>] = &[crate::transient::Step {
+const OTHER_STEPS: &[crate::transient::Step<dyn GitService, Ctx>] = &[crate::transient::Step {
+    require_match: Match::Exact,
     prompt: "Compare with",
-    items: Some(|service, _answers| other_branches(service)),
+    items: Some(|service, _ctx, _answers| other_branches(service)),
     initial: None,
     prompt_for: None,
     answered_by: None,
+    answered_by_ctx: None,
     choices: None,
 }];

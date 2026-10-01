@@ -37,6 +37,18 @@ pub(super) fn dispatch(app: &mut App, tag: u8, answers: Vec<String>) -> Result<(
         return app.service.config_set(&variable, next.as_deref(), global);
     }
 
+    if tag == crate::remote_actions::PRUNE_REFSPECS {
+        app.modal = None;
+        let Some(remote) = answers.into_iter().next().filter(|name| !name.is_empty()) else {
+            return Ok(());
+        };
+        return app.begin_prune_refspecs(remote);
+    }
+
+    if tag == crate::remote_actions::UPDATE_DEFAULT_BRANCH {
+        return super::default_branch::dispatch(app);
+    }
+
     // `C`: always re-prompts for which remote to configure, then opens the
     // same six rows in their own sub-popup - see `remote_actions`' module
     // docs for why the ambient scope isn't reused even when opened from

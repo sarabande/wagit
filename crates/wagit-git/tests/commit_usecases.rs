@@ -84,7 +84,7 @@ fn amend_replaces_heads_message_and_keeps_new_staged_content() {
     std::fs::write(repo.path().join("committed.txt"), "line1\nCHANGED\nline3\n").unwrap();
     run(repo.path(), &["add", "committed.txt"]);
 
-    amend(&service, false, "amended message").expect("amend");
+    amend(&service, Switches::default(), "amended message").expect("amend");
 
     assert_eq!(log_summaries(repo.path()), vec!["amended message"]);
 }
@@ -94,7 +94,7 @@ fn reword_changes_only_the_message() {
     let repo = init_repo();
     let service = Repository::open(repo.path()).expect("open repo");
 
-    reword(&service, false, "reworded").expect("reword");
+    reword(&service, Switches::default(), "reworded").expect("reword");
 
     assert_eq!(log_summaries(repo.path()), vec!["reworded"]);
     assert_eq!(
@@ -111,7 +111,7 @@ fn fixup_and_squash_create_conventionally_named_commits() {
 
     std::fs::write(repo.path().join("committed.txt"), "line1\nCHANGED\nline3\n").unwrap();
     run(repo.path(), &["add", "committed.txt"]);
-    fixup(&service, &target, false, false).expect("fixup");
+    fixup(&service, &target, Switches::default()).expect("fixup");
     assert_eq!(log_summaries(repo.path())[0], "fixup! initial commit");
 
     std::fs::write(
@@ -120,7 +120,7 @@ fn fixup_and_squash_create_conventionally_named_commits() {
     )
     .unwrap();
     run(repo.path(), &["add", "committed.txt"]);
-    squash(&service, &target, false, false).expect("squash");
+    squash(&service, &target, Switches::default()).expect("squash");
     assert_eq!(log_summaries(repo.path())[0], "squash! initial commit");
 }
 
@@ -132,7 +132,7 @@ fn alter_folds_in_and_rewords_the_target_via_rebase() {
     std::fs::write(repo.path().join("committed.txt"), "line1\nCHANGED\nline3\n").unwrap();
     run(repo.path(), &["add", "committed.txt"]);
 
-    alter(&service, &target, false, "altered message").expect("alter");
+    alter(&service, &target, Switches::default(), "altered message").expect("alter");
     service
         .rebase_autosquash(&target)
         .expect("rebase_autosquash");
@@ -152,7 +152,7 @@ fn augment_and_revise_also_round_trip_through_autosquash_rebase() {
     std::fs::write(repo.path().join("committed.txt"), "line1\nCHANGED\nline3\n").unwrap();
     run(repo.path(), &["add", "committed.txt"]);
 
-    augment(&service, &target, false, "augmented message").expect("augment");
+    augment(&service, &target, Switches::default(), "augmented message").expect("augment");
     service
         .rebase_autosquash(&target)
         .expect("rebase_autosquash");
@@ -173,7 +173,7 @@ fn augment_and_revise_also_round_trip_through_autosquash_rebase() {
     let repo2 = init_repo();
     let service2 = Repository::open(repo2.path()).expect("open repo");
     let target2 = head_sha(repo2.path());
-    revise(&service2, &target2, false, "revised message").expect("revise");
+    revise(&service2, &target2, Switches::default(), "revised message").expect("revise");
     service2
         .rebase_autosquash(&target2)
         .expect("rebase_autosquash");
@@ -193,7 +193,7 @@ fn instant_fixup_folds_in_immediately() {
     std::fs::write(repo.path().join("committed.txt"), "line1\nCHANGED\nline3\n").unwrap();
     run(repo.path(), &["add", "committed.txt"]);
 
-    instant_fixup(&service, &target, false).expect("instant_fixup");
+    instant_fixup(&service, &target, Switches::default()).expect("instant_fixup");
 
     assert_eq!(log_summaries(repo.path()), vec!["initial commit"]);
     assert_eq!(
@@ -210,7 +210,13 @@ fn instant_squash_folds_in_immediately_with_a_new_message() {
     std::fs::write(repo.path().join("committed.txt"), "line1\nCHANGED\nline3\n").unwrap();
     run(repo.path(), &["add", "committed.txt"]);
 
-    instant_squash(&service, &target, false, "instant squash message").expect("instant_squash");
+    instant_squash(
+        &service,
+        &target,
+        Switches::default(),
+        "instant squash message",
+    )
+    .expect("instant_squash");
 
     assert_eq!(log_summaries(repo.path()), vec!["initial commit"]);
     assert_eq!(
@@ -240,4 +246,87 @@ fn a_rejection_reported_on_stdout_still_reaches_the_error_message() {
         text.contains("nothing to commit"),
         "git's own words survive: {text:?}"
     );
+}
+
+/// `-C --reuse-message=` against real git, which is what the fake cannot
+/// see. `--squash=` **accepts** `-C` where `--fixup=` refuses it, so the
+/// reused message really does land - and wagit's own follow-up amend must
+/// not then replace it, which is how issue #36's class came back on this
+/// row during its own fix.
+#[test]
+fn augment_keeps_the_message_reuse_message_supplied() {
+    let repo = init_repo();
+    let service = Repository::open(repo.path()).expect("open repo");
+    run(
+        repo.path(),
+        &[
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "reuse me\n\nreuse body",
+        ],
+    );
+    let source = head_rev(repo.path());
+    run(
+        repo.path(),
+        &["commit", "-q", "--allow-empty", "-m", "the target"],
+    );
+    let target = head_rev(repo.path());
+    std::fs::write(repo.path().join("committed.txt"), "changed\n").unwrap();
+    service.stage_file("committed.txt").expect("stage");
+
+    let switches = Switches {
+        reuse_message: Some(&source),
+        ..Switches::default()
+    };
+    augment(&service, &target, switches, "typed but unused").expect("augment");
+
+    let message = head_message(repo.path());
+    assert!(
+        message.starts_with("squash! "),
+        "the autosquash marker survives: {message:?}"
+    );
+    assert!(
+        message.contains("reuse body"),
+        "and `-C`'s message is what the commit carries: {message:?}"
+    );
+    assert!(
+        !message.contains("typed but unused"),
+        "not a message of wagit's, which git would refuse beside -C: {message:?}"
+    );
+}
+
+/// The `--fixup=` side of the same question: git refuses `-C` there, so the
+/// row fails loudly rather than quietly ignoring the switch. Magit reaches
+/// the identical error, its own `args` carrying `-C` into the same command.
+#[test]
+fn revise_refuses_reuse_message_the_way_git_does() {
+    let repo = init_repo();
+    let service = Repository::open(repo.path()).expect("open repo");
+    run(
+        repo.path(),
+        &["commit", "-q", "--allow-empty", "-m", "the target"],
+    );
+    let target = head_rev(repo.path());
+
+    let switches = Switches {
+        reuse_message: Some("HEAD"),
+        ..Switches::default()
+    };
+    let error = revise(&service, &target, switches, "m").expect_err("git refuses -C with --fixup");
+
+    assert!(
+        format!("{error}").contains("--fixup"),
+        "git's own complaint reaches the caller: {error}"
+    );
+}
+
+fn head_rev(repo: &std::path::Path) -> String {
+    let output = std::process::Command::new("git")
+        .args(["rev-parse", "HEAD"])
+        .current_dir(repo)
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&output.stdout).trim().to_string()
 }

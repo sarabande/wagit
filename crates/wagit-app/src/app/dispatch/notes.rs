@@ -23,10 +23,10 @@ pub(super) fn dispatch(app: &mut App, tag: u8, answers: &[String]) -> Result<(),
         let Some(Modal::Notes(t)) = app.modal.as_ref() else {
             return Ok(());
         };
-        let args = crate::notes_actions::args_from(t.options());
+        let dry_run = t.options().contains("-n");
         app.modal = None;
-        app.service.notes_prune(&args)?;
-        if args.dry_run {
+        app.service.notes_prune(dry_run)?;
+        if dry_run {
             app.open_process_buffer();
         }
         return Ok(());

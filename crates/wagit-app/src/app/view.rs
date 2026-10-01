@@ -10,72 +10,87 @@ use wagit_view::{Header, Margin, MarginStyle, StatusLine, View};
 use super::App;
 use crate::modal::Modal;
 
-/// The commit-row margin each buffer gets, which magit keys off the major
-/// mode - `magit-status-margin` in the status buffer, `magit-log-margin` in
-/// the log.
+/// The commit-row margin each buffer gets, resolved from that buffer's own
+/// [`MarginState`](crate::margin::MarginState) - magit's
+/// `magit--right-margin-config`, which `magit--right-margin-option`
+/// (magit-margin.el:62) keys off the major mode.
 ///
-/// The two are **not** the same, and the difference comes from the Doom
-/// configuration wagit is calibrated against rather than from magit's own
-/// defaults. `magit-status-margin` ships as `(nil age ... t 18)` - hidden -
-/// and that configuration sets `(t age-abbreviated ... author 18)`,
-/// turning it on and shortening the unit to one character.
-/// `magit-log-margin` ships as `(t age ... t 18)`, already on and
-/// unabbreviated, and that config leaves it alone. So the status buffer
-/// reads `3d` where the log reads `3 days`.
+/// **Every margin-bearing buffer holds its own now**, where only the log
+/// and the selection used to: `L` is `magit-margin-settings` in the refs,
+/// reflog, cherry and stashes buffers, so each has three commands that
+/// edit it (#159). The per-buffer *defaults* live on `MarginState`'s
+/// constructors, probed from the `magit-*-margin` defcustoms rather than
+/// recalled.
 ///
-/// The process and diff buffers have no commit rows, so no margin.
+/// The process, shortlog, diff and submodule buffers have no commit rows;
+/// `magit--right-margin-option` answers nil for their modes too, which is
+/// what makes `magit-toggle-margin`'s own `user-error` there unreachable
+/// in wagit - `L` never opens this popup in one.
 ///
-/// The log's INIT and AUTHOR fields are buffer state rather than
-/// configuration, because `magit-toggle-margin` and
-/// `magit-toggle-margin-details` flip them per buffer - which is why this
-/// takes the log buffer rather than only the `Buffer` discriminant.
-fn margin_for(
-    buffer: crate::app::Buffer,
-    log: Option<&crate::log_buffer::LogBuffer>,
-) -> Option<Margin> {
-    match buffer {
-        crate::app::Buffer::Status => Some(Margin {
-            style: MarginStyle::Abbreviated,
-            details: true,
-            author_width: 18,
-        }),
-        crate::app::Buffer::Log => {
-            // Showing the log buffer means it exists, the same invariant
-            // `App::log()` rests on.
-            let log = log.expect("the log buffer is open while it is showing");
-            log.margin_visible.then_some(Margin {
-                style: MarginStyle::Age,
-                details: log.margin_details,
-                author_width: 18,
-            })
+/// `author_width` is 18 everywhere: all seven defcustoms ship it and no
+/// command moves it.
+fn margin_for(app: &App) -> Option<Margin> {
+    use crate::app::Buffer;
+
+    // Each accessor rests on the same invariant `App::log` does - showing
+    // a buffer means it is open.
+    let (state, shortstat) = match app.buffer() {
+        // Real state now (#166), not the constant this comment used to
+        // point at - `L`'s `[Margin]` group edits it through
+        // `App::active_margin_mut`. No shortstat: the status buffer's
+        // commit rows have no per-buffer shortstat state to draw, which
+        // is `x`'s own recorded gap on that row.
+        Buffer::Status => (app.status_margin(), false),
+        Buffer::Log => {
+            let log = app.log();
+            (log.margin, log.margin_shortstat)
         }
-        // `magit-refs-margin`'s INIT field ships nil - the refs buffer's
-        // margin is hidden by default, and the reference configuration
-        // does not change it.
-        crate::app::Buffer::Process | crate::app::Buffer::Diff | crate::app::Buffer::Refs => None,
-        // `magit-cherry-margin` is `(t age … t 18)` - shown, with the
-        // author - where `magit-refs-margin`'s INIT is nil.
-        crate::app::Buffer::Cherry => Some(Margin {
-            style: MarginStyle::Age,
-            details: true,
-            author_width: 18,
-        }),
-    }
+        // `magit-log-select-margin` probed byte-identical to
+        // `magit-log-margin`, and the selection carries its own
+        // `LogBuffer` rather than the `l` one, which may not be open.
+        Buffer::LogSelect => {
+            let select = app.log_select();
+            (select.log.margin, select.log.margin_shortstat)
+        }
+        Buffer::Refs => (app.refs().margin, false),
+        Buffer::Reflog => (app.reflog().margin, false),
+        Buffer::Stashes => (app.stashes().margin, false),
+        Buffer::Cherry => (app.cherry().margin, false),
+        // `tabulated-list-mode` has no margin concept at all.
+        Buffer::Process | Buffer::Shortlog | Buffer::Diff | Buffer::Submodules => return None,
+    };
+    state.visible.then_some(Margin {
+        style: state.style,
+        details: state.details,
+        author_width: 18,
+        shortstat,
+    })
 }
 
 impl App {
     /// Everything the renderer needs for one frame, and nothing else.
     pub fn view(&self) -> View<'_> {
         View {
-            margin: margin_for(self.buffer(), self.log.as_ref()),
+            margin: margin_for(self),
             refine_hunks: self.refine_hunks,
             header: match self.buffer() {
                 crate::app::Buffer::Status => Header::Status(&self.snapshot.branch),
                 crate::app::Buffer::Log => Header::Log {
                     subject: &self.log().subject,
                 },
+                // Magit replaces this buffer's header line with the
+                // usage message - `magit-set-header-line-format` on the
+                // `%p`/`%q` sentence - rather than heading it with the
+                // log's `Commits in <rev>`. So the message *is* the
+                // header, which is why the buffer carries it.
+                crate::app::Buffer::LogSelect => Header::Log {
+                    subject: &self.log_select().usage,
+                },
                 crate::app::Buffer::Process => Header::Log {
                     subject: "Process log",
+                },
+                crate::app::Buffer::Shortlog => Header::Log {
+                    subject: &self.shortlog().subject,
                 },
                 // Magit's own header line for this buffer is
                 // `(format "%s %s" magit-buffer-refs-upstream args)` - the
@@ -83,19 +98,43 @@ impl App {
                 crate::app::Buffer::Refs => Header::Log {
                     subject: &self.refs().focus,
                 },
+                // `(magit-set-header-line-format (concat "Reflog for "
+                // magit-buffer-refname))`.
+                crate::app::Buffer::Reflog => Header::Log {
+                    subject: &self.reflog().subject,
+                },
+                // This buffer's heading is buffer text in magit rather than
+                // a header line, and sits on the root section - which
+                // magit refuses to fold. So it is a header here, not a
+                // foldable row. See `stashes_buffer::HEADING` for the
+                // `(t)`.
+                crate::app::Buffer::Stashes => Header::Log {
+                    subject: crate::stashes_buffer::HEADING,
+                },
+                // magit's own header here is Emacs' header-line - a
+                // widget wagit has no layer for (issue #100) - so this is
+                // a plain title, the way the process buffer's "Process
+                // log" is.
+                crate::app::Buffer::Submodules => Header::Log {
+                    subject: crate::submodule_list_buffer::HEADING,
+                },
                 crate::app::Buffer::Cherry => Header::Cherry {
                     head: &self.cherry().listing.head,
                     head_summary: &self.cherry().listing.head_summary,
                     upstream: &self.cherry().listing.upstream,
                     upstream_summary: &self.cherry().listing.upstream_summary,
                 },
-                // Magit heads the revision buffer with the refs pointing at
-                // the commit and its full hash, which is exactly what this
-                // carries - see `Header::Revision`.
-                // A revision heads its buffer with refs + hash, as magit
-                // does. A plain diff has no heading in magit at all - but
-                // wagit heads every buffer, so it names what is being
-                // diffed in the slot the log's "Commits in main" fills.
+                // A revision heads its buffer with the refs pointing at the
+                // commit and its full hash, as magit does - see
+                // `Header::Revision`.
+                //
+                // **Every diff-family buffer sets a header line in magit**,
+                // which this comment denied on three counts until #119
+                // dumped them: `magit-diff-refresh-buffer`
+                // (magit-diff.el:2362) heads a plain diff,
+                // `magit-stash-refresh-buffer` (magit-stash.el:629) heads a
+                // stash, and the merge preview was called "the one that
+                // does". Each arm below carries magit's own wording now.
                 crate::app::Buffer::Diff => match &self.diff().subject {
                     crate::diff_buffer::DiffSubject::Revision(detail) => Header::Revision {
                         refs: &detail.refs,
@@ -104,9 +143,18 @@ impl App {
                     crate::diff_buffer::DiffSubject::Plain { title, .. } => {
                         Header::Log { subject: title }
                     }
-                    // magit's stash buffer has no heading line of its own,
-                    // but wagit heads every buffer - so the stash's own
-                    // ref fills the slot, as `stash list` writes it.
+                    // `(magit-set-header-line-format
+                    // (format "Preview merge of %s into %s" rev branch))`,
+                    // magit-diff.el:3352.
+                    crate::diff_buffer::DiffSubject::MergePreview { heading, .. } => {
+                        Header::Log { subject: heading }
+                    }
+                    // `magit-stash-refresh-buffer` (magit-stash.el:629):
+                    // `(concat (capitalize magit-buffer-revision) " "
+                    // (magit-rev-format "%s" ...))` - so `Stash@{0}` with
+                    // the stash's own subject after it. The capital is
+                    // magit's `capitalize` of the ref, not a spelling
+                    // wagit chose.
                     crate::diff_buffer::DiffSubject::Stash { title, .. } => {
                         Header::Log { subject: title }
                     }
@@ -114,6 +162,7 @@ impl App {
             },
             rows: self.nodes(),
             selected: self.selected(),
+            region: self.active_outline().region_rows(),
             status: match self.status() {
                 crate::app::Status::Idle => StatusLine::Hints,
                 crate::app::Status::Message(text) => StatusLine::Message(text),

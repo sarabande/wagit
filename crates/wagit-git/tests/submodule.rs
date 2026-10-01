@@ -126,3 +126,170 @@ fn removal_absorbs_deinits_and_removes() {
         "the gitdir is kept"
     );
 }
+
+/// `-i --ignore-submodules=` (#71): a commit that bumps a submodule's
+/// pointer produces a gitlink `FileEntry`, and only `All` drops it - see
+/// `IgnoreSubmodules`'s own doc comment for why `Untracked`/`Dirty` have
+/// nothing left to filter given what wagit's diff machinery actually
+/// produces. Exercised through `commit_diff` against a real repository
+/// rather than the pure `DiffArgs::limit` unit tests alone, so the
+/// gitlink `FileEntry` this filters is one wagit's own gix-backed
+/// tree-diff genuinely produced, not a hand-built fixture.
+///
+/// **Also pins the real hunk content** (an arch-review catch): a first
+/// cut of this fix produced a gitlink entry with *no* hunks at all,
+/// wrongly reasoning that a gitlink has no text to diff. Checked against
+/// real `git diff`/a live Doom Magit revision buffer: both print a
+/// literal `Subproject commit <sha>` line on each side and diff it like
+/// any other file. Asserting only `mode == Gitlink` (as the first cut of
+/// this test did) would not have caught the empty-hunks bug, since an
+/// empty-hunks entry still has that mode - the diff-line text itself has
+/// to be checked.
+#[test]
+fn ignore_submodules_all_drops_a_bumped_pointer_from_a_commits_diff() {
+    use wagit_domain::types::{DiffArgs, DiffLine, EntryMode, IgnoreSubmodules};
+
+    let (sup, _module) = super_project();
+    let mod_path = sup.path().join("mod");
+    std::fs::write(mod_path.join("committed.txt"), "changed\n").expect("write");
+    run(&mod_path, &["commit", "-q", "-am", "module moves on"]);
+    let old_sha = std::process::Command::new("git")
+        .args(["rev-parse", "HEAD^"])
+        .current_dir(&mod_path)
+        .output()
+        .expect("rev-parse");
+    let old_sha = String::from_utf8_lossy(&old_sha.stdout).trim().to_string();
+    let new_sha = std::process::Command::new("git")
+        .args(["rev-parse", "HEAD"])
+        .current_dir(&mod_path)
+        .output()
+        .expect("rev-parse");
+    let new_sha = String::from_utf8_lossy(&new_sha.stdout).trim().to_string();
+    run(sup.path(), &["add", "mod"]);
+    run(sup.path(), &["commit", "-q", "-m", "bump module pointer"]);
+    let repo = handle(sup.path());
+    let sha = std::process::Command::new("git")
+        .args(["rev-parse", "HEAD"])
+        .current_dir(sup.path())
+        .output()
+        .expect("rev-parse");
+    let sha = String::from_utf8_lossy(&sha.stdout).trim().to_string();
+
+    let unfiltered = repo
+        .commit_diff(&sha, &DiffArgs::default())
+        .expect("commit_diff");
+    let entry = unfiltered
+        .iter()
+        .find(|e| e.path == "mod")
+        .expect("the bumped pointer shows up as a gitlink entry");
+    assert_eq!(entry.mode, EntryMode::Gitlink);
+    let lines: Vec<&DiffLine> = entry.hunks.iter().flat_map(|h| h.lines.iter()).collect();
+    assert!(
+        lines
+            .iter()
+            .any(|l| matches!(l, DiffLine::Del { text, .. } if text == &format!("Subproject commit {old_sha}"))),
+        "{lines:?}"
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|l| matches!(l, DiffLine::Add { text, .. } if text == &format!("Subproject commit {new_sha}"))),
+        "{lines:?}"
+    );
+
+    for ignore in [IgnoreSubmodules::Untracked, IgnoreSubmodules::Dirty] {
+        let args = DiffArgs {
+            ignore_submodules: Some(ignore),
+            ..DiffArgs::default()
+        };
+        let entries = repo.commit_diff(&sha, &args).expect("commit_diff");
+        assert!(
+            entries.iter().any(|e| e.path == "mod"),
+            "{ignore:?} still shows a changed pointer: {entries:?}"
+        );
+    }
+
+    let args = DiffArgs {
+        ignore_submodules: Some(IgnoreSubmodules::All),
+        ..DiffArgs::default()
+    };
+    let entries = repo.commit_diff(&sha, &args).expect("commit_diff");
+    assert!(
+        !entries.iter().any(|e| e.path == "mod"),
+        "All drops it: {entries:?}"
+    );
+}
+
+/// **A real, pre-existing crash this ticket's own investigation exposed
+/// but did not originally fix** (an arch-review catch): `status.rs`'s
+/// `tree_index_entry` - the staged, index-vs-HEAD side of a diff - had
+/// the identical `blob_text`-on-a-commit-object bug `log.rs`'s
+/// tree-vs-tree side did, with no guard at all. Staging a submodule
+/// pointer bump (`git add <submodule>`, nothing committed yet) used to
+/// make `status()` fail outright - which `App::new` calls
+/// unconditionally, so opening wagit at all against such a repository
+/// refused to start.
+#[test]
+fn staging_a_bumped_submodule_pointer_does_not_crash_status() {
+    use wagit_domain::types::{DiffArgs, DiffLine, EntryMode};
+
+    let (sup, _module) = super_project();
+    let mod_path = sup.path().join("mod");
+    std::fs::write(mod_path.join("committed.txt"), "changed\n").expect("write");
+    run(&mod_path, &["commit", "-q", "-am", "module moves on"]);
+    run(sup.path(), &["add", "mod"]);
+    let repo = handle(sup.path());
+
+    let (_branch, _untracked, _unstaged, staged) = repo.status().expect("status must not crash");
+    let staged = staged
+        .iter()
+        .find(|e| e.path == "mod")
+        .expect("the staged pointer bump is listed");
+    assert_eq!(staged.mode, EntryMode::Gitlink);
+
+    let entries = repo
+        .diff_staged(&DiffArgs::default())
+        .expect("diff_staged must not crash");
+    let entry = entries.iter().find(|e| e.path == "mod").expect("listed");
+    assert!(
+        entry.hunks.iter().flat_map(|h| h.lines.iter()).any(
+            |l| matches!(l, DiffLine::Add { text, .. } if text.starts_with("Subproject commit "))
+        ),
+        "{entries:?}"
+    );
+}
+
+/// **`-dirty` never reaches a staged (index-vs-HEAD) read**, confirmed
+/// against real git rather than assumed - it is git's own worktree-vs-
+/// index/HEAD presentation, and `--cached` never looks at the worktree
+/// at all. This is the empirical basis for `IgnoreSubmodules`'s own claim
+/// that `Untracked`/`Dirty` have nothing to filter on the staged side
+/// either, beyond the changed-pointer case `All` already governs.
+#[test]
+fn a_staged_pointer_bump_shows_no_dirty_suffix_even_with_further_worktree_dirt() {
+    use wagit_domain::types::DiffArgs;
+
+    let (sup, _module) = super_project();
+    let mod_path = sup.path().join("mod");
+    std::fs::write(mod_path.join("committed.txt"), "changed\n").expect("write");
+    run(&mod_path, &["commit", "-q", "-am", "module moves on"]);
+    run(sup.path(), &["add", "mod"]);
+    // Dirty the module's worktree further, on top of the already-staged
+    // bump - `--cached` must not see this at all.
+    std::fs::write(mod_path.join("loose.txt"), "untracked\n").expect("write");
+
+    let repo = handle(sup.path());
+    let entries = repo.diff_staged(&DiffArgs::default()).expect("diff_staged");
+    let entry = entries.iter().find(|e| e.path == "mod").expect("listed");
+    assert!(
+        entry
+            .hunks
+            .iter()
+            .flat_map(|h| h.lines.iter())
+            .all(|l| match l {
+                wagit_domain::types::DiffLine::Add { text, .. } => !text.ends_with("-dirty"),
+                _ => true,
+            }),
+        "{entries:?}"
+    );
+}

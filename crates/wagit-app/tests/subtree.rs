@@ -3,7 +3,7 @@
 
 mod support;
 
-use support::{init_repo, run};
+use support::{TestDriver, init_repo, new_driver, run};
 
 use wagit_app::{App, Key, KeyCode};
 use wagit_domain::service::prelude::*;
@@ -19,18 +19,9 @@ fn key(c: char) -> Key {
     Key::char(c)
 }
 
-fn press(app: &mut App, repo: &std::path::Path, key: Key) {
-    app.handle_key(key);
-    while let Some((job, label)) = app.take_job() {
-        let service: Box<dyn GitService> = Box::new(Repository::open(repo).expect("open repo"));
-        let result = job(service.as_ref());
-        app.job_finished(label, result);
-    }
-}
-
-fn type_text(app: &mut App, text: &str) {
+fn type_text(driver: &mut TestDriver, app: &mut App, text: &str) {
     for c in text.chars() {
-        app.handle_key(key(c));
+        driver.press(app, key(c));
     }
 }
 
@@ -68,8 +59,8 @@ fn candidates(app: &App) -> Vec<String> {
     }
 }
 
-fn ran(app: &mut App, prefix: &str) -> Vec<String> {
-    app.handle_key(key('$'));
+fn ran(driver: &mut TestDriver, app: &mut App, prefix: &str) -> Vec<String> {
+    driver.press(app, key('$'));
     let out = app
         .nodes()
         .iter()
@@ -80,7 +71,7 @@ fn ran(app: &mut App, prefix: &str) -> Vec<String> {
             _ => None,
         })
         .collect();
-    app.handle_key(key('q'));
+    driver.press(app, key('q'));
     out
 }
 
@@ -90,20 +81,21 @@ fn ran(app: &mut App, prefix: &str) -> Vec<String> {
 fn o_opens_two_prefixes_with_their_own_arguments() {
     let repo = init_repo();
     let mut app = new_app(repo.path());
+    let mut driver = new_driver(repo.path());
 
-    app.handle_key(key('O'));
+    driver.press(&mut app, key('O'));
     assert_eq!(rows(&app), vec!["i", "e"]);
     assert!(switches(&app).is_empty(), "the root prefix has none");
 
-    app.handle_key(key('i'));
+    driver.press(&mut app, key('i'));
     assert_eq!(switches(&app), vec!["-P", "-m", "-s"]);
     assert_eq!(rows(&app), vec!["a", "c", "m", "f"]);
 
     while app.view().modal.is_some() {
-        app.handle_key(Key::new(KeyCode::Esc));
+        driver.press(&mut app, Key::new(KeyCode::Esc));
     }
-    app.handle_key(key('O'));
-    app.handle_key(key('e'));
+    driver.press(&mut app, key('O'));
+    driver.press(&mut app, key('e'));
     assert_eq!(switches(&app), vec!["-P", "-a", "-b", "-o", "-i", "-j"]);
     assert_eq!(rows(&app), vec!["p", "s"]);
 }
@@ -114,16 +106,17 @@ fn o_opens_two_prefixes_with_their_own_arguments() {
 fn each_row_words_the_prefix_question_its_own_way() {
     let repo = init_repo();
     let mut app = new_app(repo.path());
+    let mut driver = new_driver(repo.path());
 
     // Esc in an open step returns to the popup rather than closing it, so
     // getting back to the buffer takes one press per level.
-    let asked = |app: &mut App, popup: char, row: char| {
-        app.handle_key(key('O'));
-        app.handle_key(key(popup));
-        app.handle_key(key(row));
+    let mut asked = |app: &mut App, popup: char, row: char| {
+        driver.press(app, key('O'));
+        driver.press(app, key(popup));
+        driver.press(app, key(row));
         let out = prompt(app);
         while app.view().modal.is_some() {
-            app.handle_key(Key::new(KeyCode::Esc));
+            driver.press(app, Key::new(KeyCode::Esc));
         }
         out
     };
@@ -148,26 +141,27 @@ fn each_row_words_the_prefix_question_its_own_way() {
 fn the_prefix_switch_answers_the_prefix_step_outright() {
     let repo = init_repo();
     let mut app = new_app(repo.path());
+    let mut driver = new_driver(repo.path());
 
-    app.handle_key(key('O'));
-    app.handle_key(key('e'));
-    app.handle_key(key('s'));
+    driver.press(&mut app, key('O'));
+    driver.press(&mut app, key('e'));
+    driver.press(&mut app, key('s'));
     assert_eq!(
         prompt(&app).as_deref(),
         Some("Split subtree"),
         "asked when unset"
     );
     while app.view().modal.is_some() {
-        app.handle_key(Key::new(KeyCode::Esc));
+        driver.press(&mut app, Key::new(KeyCode::Esc));
     }
 
-    app.handle_key(key('O'));
-    app.handle_key(key('e'));
-    app.handle_key(key('-'));
-    app.handle_key(key('P'));
-    type_text(&mut app, "lib/vendored");
-    app.handle_key(Key::new(KeyCode::Enter));
-    app.handle_key(key('s'));
+    driver.press(&mut app, key('O'));
+    driver.press(&mut app, key('e'));
+    driver.press(&mut app, key('-'));
+    driver.press(&mut app, key('P'));
+    type_text(&mut driver, &mut app, "lib/vendored");
+    driver.press(&mut app, Key::new(KeyCode::Enter));
+    driver.press(&mut app, key('s'));
 
     assert_eq!(
         prompt(&app).as_deref(),
@@ -196,11 +190,13 @@ fn the_repository_picker_offers_remotes_and_url_prefixes() {
     run(repo.path(), &["push", "-q", "origin", "main"]);
 
     let mut app = new_app(repo.path());
-    app.handle_key(key('O'));
-    app.handle_key(key('i'));
-    app.handle_key(key('a'));
-    type_text(&mut app, "lib/vendored");
-    app.handle_key(Key::new(KeyCode::Enter));
+
+    let mut driver = new_driver(repo.path());
+    driver.press(&mut app, key('O'));
+    driver.press(&mut app, key('i'));
+    driver.press(&mut app, key('a'));
+    type_text(&mut driver, &mut app, "lib/vendored");
+    driver.press(&mut app, Key::new(KeyCode::Enter));
 
     assert_eq!(prompt(&app).as_deref(), Some("From repository"));
     assert_eq!(
@@ -213,8 +209,8 @@ fn the_repository_picker_offers_remotes_and_url_prefixes() {
         ]
     );
 
-    type_text(&mut app, "origin");
-    app.handle_key(Key::new(KeyCode::Enter));
+    type_text(&mut driver, &mut app, "origin");
+    driver.press(&mut app, Key::new(KeyCode::Enter));
     assert_eq!(prompt(&app).as_deref(), Some("Ref"));
     assert!(
         candidates(&app).contains(&"refs/heads/main".to_string()),
@@ -229,23 +225,24 @@ fn the_repository_picker_offers_remotes_and_url_prefixes() {
 fn the_argv_puts_the_prefix_first_and_the_operands_last() {
     let repo = init_repo();
     let mut app = new_app(repo.path());
+    let mut driver = new_driver(repo.path());
 
-    app.handle_key(key('O'));
-    app.handle_key(key('i'));
-    app.handle_key(key('-'));
-    app.handle_key(key('s'));
-    app.handle_key(key('-'));
-    app.handle_key(key('m'));
-    type_text(&mut app, "vendor it");
-    app.handle_key(Key::new(KeyCode::Enter));
+    driver.press(&mut app, key('O'));
+    driver.press(&mut app, key('i'));
+    driver.press(&mut app, key('-'));
+    driver.press(&mut app, key('s'));
+    driver.press(&mut app, key('-'));
+    driver.press(&mut app, key('m'));
+    type_text(&mut driver, &mut app, "vendor it");
+    driver.press(&mut app, Key::new(KeyCode::Enter));
 
-    app.handle_key(key('c'));
-    type_text(&mut app, "lib/vendored");
-    app.handle_key(Key::new(KeyCode::Enter));
-    type_text(&mut app, "HEAD");
-    press(&mut app, repo.path(), Key::new(KeyCode::Enter));
+    driver.press(&mut app, key('c'));
+    type_text(&mut driver, &mut app, "lib/vendored");
+    driver.press(&mut app, Key::new(KeyCode::Enter));
+    type_text(&mut driver, &mut app, "HEAD");
+    driver.press(&mut app, Key::new(KeyCode::Enter));
 
-    let commands = ran(&mut app, "git subtree");
+    let commands = ran(&mut driver, &mut app, "git subtree");
     assert_eq!(commands.len(), 1, "{commands:?}");
     assert_eq!(
         commands[0],
@@ -266,13 +263,15 @@ fn add_commit_creates_the_subtree() {
     run(repo.path(), &["checkout", "-q", "main"]);
 
     let mut app = new_app(repo.path());
-    app.handle_key(key('O'));
-    app.handle_key(key('i'));
-    app.handle_key(key('c'));
-    type_text(&mut app, "lib/vendored");
-    app.handle_key(Key::new(KeyCode::Enter));
-    type_text(&mut app, "vendor");
-    press(&mut app, repo.path(), Key::new(KeyCode::Enter));
+
+    let mut driver = new_driver(repo.path());
+    driver.press(&mut app, key('O'));
+    driver.press(&mut app, key('i'));
+    driver.press(&mut app, key('c'));
+    type_text(&mut driver, &mut app, "lib/vendored");
+    driver.press(&mut app, Key::new(KeyCode::Enter));
+    type_text(&mut driver, &mut app, "vendor");
+    driver.press(&mut app, Key::new(KeyCode::Enter));
 
     assert!(
         repo.path().join("lib/vendored/vendored.txt").is_file(),

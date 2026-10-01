@@ -22,7 +22,8 @@
 //! wagit does it; only magit's "then show it" half has nowhere to go, and
 //! the status row says where the clone landed instead.
 
-use crate::transient::{Command, Step, Switch, TransientAction};
+use crate::transient::{Command, Match, Step, Switch, TransientAction};
+use std::borrow::Cow;
 use wagit_domain::GitError;
 use wagit_domain::service::prelude::*;
 use wagit_domain::types::{CloneArgs, CloneKind};
@@ -86,7 +87,10 @@ pub fn args_from(options: &crate::transient::Options, kind: CloneKind) -> CloneA
 pub fn kind_for(tag: u8) -> Option<CloneKind> {
     match tag {
         CLONE_REGULAR => Some(CloneKind::Regular),
-        CLONE_SHALLOW => Some(CloneKind::Shallow),
+        // The depth is magit's default until the prefix branch reads one.
+        CLONE_SHALLOW => Some(CloneKind::Shallow {
+            depth: "1".to_string(),
+        }),
         CLONE_BARE => Some(CloneKind::Bare),
         CLONE_MIRROR => Some(CloneKind::Mirror),
         _ => None,
@@ -100,14 +104,14 @@ pub fn kind_for(tag: u8) -> Option<CloneKind> {
 const SOURCE_KINDS: &[char] = &['u', 'p', 'l', 'b'];
 
 /// The second question, which magit words differently per kind.
-fn source_prompt(answers: &[String]) -> &'static str {
-    match answers.first().map(String::as_str) {
+fn source_prompt<C>(_ctx: &C, answers: &[String]) -> Cow<'static, str> {
+    Cow::Borrowed(match answers.first().map(String::as_str) {
         Some("p") => "Clone repository",
         Some("l") => "Clone repository: file://",
         Some("b") => "Clone from bundle",
         // `[u]`, and the fallback for an answer that cannot arrive.
         _ => "Clone from url or name",
-    }
+    })
 }
 
 /// `magit-clone-name-alist`, as prefixes rather than regexps: which
@@ -198,7 +202,7 @@ pub fn repository_from(
 
 /// `magit-clone--url-to-name`: the last path segment, minus a trailing
 /// `.git`. Magit offers it as the default answer to "Clone to".
-pub fn directory_from(service: &dyn GitService, answers: &[String]) -> String {
+pub fn directory_from<C>(service: &dyn GitService, _ctx: &C, answers: &[String]) -> String {
     let Some(url) = repository_from(|key| service.config_string(key), answers) else {
         return String::new();
     };
@@ -211,32 +215,67 @@ pub fn directory_from(service: &dyn GitService, answers: &[String]) -> String {
     tail.to_string()
 }
 
-const CLONE_STEPS: &[Step<dyn GitService>] = &[
-    Step {
-        prompt: "Clone from [u]rl or name, [p]ath, [l]ocal url, [b]undle",
-        prompt_for: None,
-        answered_by: None,
-        choices: Some(SOURCE_KINDS),
-        items: None,
-        initial: None,
-    },
-    Step {
-        prompt: "Clone from url or name",
-        prompt_for: Some(source_prompt),
-        answered_by: None,
-        choices: None,
-        items: None,
-        initial: None,
-    },
-    Step {
-        prompt: "Clone to",
-        prompt_for: None,
-        answered_by: None,
-        choices: None,
-        items: None,
-        initial: Some(directory_from),
-    },
-];
+/// `magit-clone-read-args`' three reads, named individually so both step
+/// tables can be composed from them rather than copied - the `ROW_*`
+/// precedent `branch_actions` sets for sharing a row between two tables.
+const SOURCE_KIND_STEP: Step<dyn GitService, Ctx> = Step {
+    require_match: Match::Free,
+    prompt: "Clone from [u]rl or name, [p]ath, [l]ocal url, [b]undle",
+    prompt_for: None,
+    answered_by: None,
+    answered_by_ctx: None,
+    choices: Some(SOURCE_KINDS),
+    items: None,
+    initial: None,
+};
+
+const SOURCE_STEP: Step<dyn GitService, Ctx> = Step {
+    require_match: Match::Free,
+    prompt: "Clone from url or name",
+    prompt_for: Some(source_prompt),
+    answered_by: None,
+    answered_by_ctx: None,
+    choices: None,
+    items: None,
+    initial: None,
+};
+
+const DIRECTORY_STEP: Step<dyn GitService, Ctx> = Step {
+    require_match: Match::Free,
+    prompt: "Clone to",
+    prompt_for: None,
+    answered_by: None,
+    answered_by_ctx: None,
+    choices: None,
+    items: None,
+    initial: Some(directory_from),
+};
+
+const CLONE_STEPS: &[Step<dyn GitService, Ctx>] = &[SOURCE_KIND_STEP, SOURCE_STEP, DIRECTORY_STEP];
+
+/// `magit-clone-shallow`'s fourth read, asked **only** under a prefix
+/// argument: `(if current-prefix-arg (read-number "Depth: " 1) 1)`
+/// (magit-clone.el:185).
+///
+/// A bare prompt opened by the handler rather than a fourth step on the
+/// row, for `d w`'s reason: the row asks it only under the prefix, and a
+/// `Step` is declared statically. It comes *last* because that is where
+/// `magit-clone-read-args` leaves off.
+///
+/// **No validation**, where magit's `read-number` re-prompts until the
+/// answer is a number: wagit's value reads pass the text through and let
+/// git complain, which is #20's recorded call for `-m --mainline=`.
+pub(crate) const DEPTH_STEPS: &[Step<dyn GitService, crate::modal::PromptCtx>] = &[Step {
+    require_match: Match::Free,
+    // magit's own prompt, minus `read-number`'s trailing ": ".
+    prompt: "Depth",
+    prompt_for: None,
+    answered_by: None,
+    answered_by_ctx: None,
+    choices: None,
+    items: None,
+    initial: None,
+}];
 
 macro_rules! clone_row {
     ($key:literal, $help:literal, $tag:expr) => {

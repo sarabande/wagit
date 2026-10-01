@@ -16,6 +16,8 @@ indexmap = { version = "2", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
 toml = "1"
 imara-diff = "0.2"
+unicode-width = "0.2"
+jiff = "0.2"
 
 [dev-dependencies]
 wagit-git = { path = "../wagit-git", version = "0.1.0" }

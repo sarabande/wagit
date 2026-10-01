@@ -12,11 +12,7 @@ pub(super) fn dispatch(app: &mut App, tag: u8, answers: &[String]) -> Result<(),
     // answers and no default. The popup closes first, as the suffix is
     // `:transient nil`.
     if tag == crate::show_refs_actions::SET_COUNTS {
-        use crate::show_refs_actions::{COUNTS_ALL, COUNTS_BRANCHES, COUNTS_OFF};
-        app.modal = Some(Modal::choose_tagged(
-            "Show commit counts for [a]ll refs, [b]ranches only, [n]othing".to_string(),
-            vec![('a', COUNTS_ALL), ('b', COUNTS_BRANCHES), ('n', COUNTS_OFF)],
-        ));
+        app.open_refs_verbosity();
         return Ok(());
     }
 

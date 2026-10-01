@@ -14,6 +14,7 @@
 
 pub mod node;
 
+use std::borrow::Cow;
 use wagit_domain::types::Branch;
 
 pub use node::{LineKind, Node, SectionKind};
@@ -92,6 +93,14 @@ pub enum MarginStyle {
     Age,
     /// `age-abbreviated`: `" 3d"`.
     Abbreviated,
+    /// The third style `magit-cycle-margin-style` reaches: a
+    /// `format-time-string` date rather than a relative age.
+    /// `magit-log-margin`'s own STYLE slot is the symbol `age` (not a
+    /// string) under the Doom configuration wagit is calibrated against,
+    /// so `magit-cycle-margin-style`'s own fallback format applies -
+    /// `"%Y-%m-%d %H:%M "`, checked against `magit-margin.el` rather than
+    /// assumed.
+    Date,
 }
 
 /// The margin drawn at the right edge of every commit row.
@@ -111,6 +120,17 @@ pub struct Margin {
     /// `magit-log-margin`'s AUTHOR-WIDTH: the columns the author's name
     /// gets, truncated or space-padded to fit.
     pub author_width: usize,
+    /// `magit-log-margin-show-shortstat`, flipped by `L x`
+    /// (`magit-toggle-log-margin-style`).
+    ///
+    /// **Not a fourth [`MarginStyle`], and deliberately so.** Magit keeps
+    /// it in a `defvar-local` of its own, and `magit-log-format-margin`
+    /// consults it *before* the style: on, the margin is the shortstat and
+    /// nothing else - no author, no age - and `magit-log-margin-width`
+    /// hard-returns 16, ignoring the AUTHOR and STYLE fields entirely. So
+    /// it overrides the other two fields rather than sitting beside them
+    /// as a third value of one of them.
+    pub shortstat: bool,
 }
 
 /// Everything needed to draw one frame.
@@ -122,6 +142,20 @@ pub struct View<'a> {
     pub rows: &'a [Node],
     /// Index into `rows`, or `None` on an empty buffer.
     pub selected: Option<usize>,
+    /// The rows a valid region covers - `magit-region-sections` (#125).
+    /// Empty when there is no region, which is the common case.
+    ///
+    /// **On the `View`, not on `Node`.** #125 asked which of the two
+    /// carries the selection; `selected` above already settles it by
+    /// precedent. A `Node` says what a row *is*, and being in a region is
+    /// transient session state about where point and the mark happen to
+    /// be - the same reason the cursor is an index here rather than a flag
+    /// on a row.
+    ///
+    /// Indices rather than a span: magit paints the *heading* of each
+    /// selected section and leaves the rows between them alone, so a
+    /// contiguous range would colour hunk bodies magit does not.
+    pub region: Vec<usize>,
     /// Whether the hunk point is in gets word-level refinement -
     /// `magit-diff-refine-hunk`, flipped by `magit-diff-toggle-refine-hunk`
     /// (`D t`).
@@ -166,13 +200,17 @@ pub enum ModalView<'a> {
     /// A transient's open text-entry or picker sub-step, which replaces the
     /// switch/action display while active.
     Input {
-        prompt: &'a str,
+        /// Borrowed for a question whose wording is fixed, owned for one
+        /// that names a runtime value - `Move <file> to destination`,
+        /// `Push <source> to`. A view is rebuilt per frame, so an owned
+        /// `String` here would allocate for every fixed prompt too.
+        prompt: Cow<'a, str>,
         typed: &'a str,
         candidates: Option<CandidateList<'a>>,
     },
     /// A yes/no prompt guarding a destructive action. Rendered as a single
     /// line; the action itself is held by the session, not described here.
-    Confirm { prompt: &'a str },
+    Confirm { prompt: Cow<'a, str> },
 }
 
 /// One toggleable switch, with its current state already resolved - the

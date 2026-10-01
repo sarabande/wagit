@@ -4,13 +4,13 @@
 //! "Hard" in the prompt and leaves it at that, so the wording here carries
 //! the warning rather than a `PendingAction` magit has no equivalent of.
 //!
-//! One row stays dimmed for a real reason rather than for lack of effort:
-//! `w` worktree is not a reset at all in magit - it builds a temporary
-//! index at the target and runs `checkout-index --all --force` through it.
-//! `f` file is a checkout too (`magit-file-checkout`, `git checkout <rev>
-//! -- <file>`), but that one needed no such machinery - it landed as a
-//! two-step row, revision then file, the file step's candidates read from
-//! the revision the first step just answered.
+//! **Every row runs.** Two of them are not resets: `w` worktree builds a
+//! temporary index at the target and runs `checkout-index --all --force`
+//! through it (`magit-with-temp-index`, the machinery that kept it dimmed
+//! until `run_git_with_env` existed), and `f` file is `magit-file-checkout`
+//! - `git checkout <rev> -- <file>` - which landed as a two-step row,
+//! revision then file, the file step's candidates read from the revision
+//! the first step just answered.
 //!
 //! `b` branch is magit's `magit-branch-reset`, which is also the branch
 //! popup's `x` - so the row itself lives in `branch_actions` and this table
@@ -18,7 +18,7 @@
 //! branch you are standing on has to move the worktree with it.
 
 use crate::branch_actions::{Current, RESET_STEPS, branch_step};
-use crate::transient::{Command, Options, Step, Switch, TransientAction};
+use crate::transient::{Command, Match, Options, Step, Switch, TransientAction};
 use wagit_domain::GitError;
 use wagit_domain::branch::checkout_candidates;
 use wagit_domain::reset;
@@ -28,9 +28,6 @@ pub const SWITCHES: &[Switch] = &[];
 
 fn always(_ctx: &Current) -> bool {
     true
-}
-fn never(_ctx: &Current) -> bool {
-    false
 }
 
 fn submit_mixed(
@@ -65,6 +62,18 @@ fn submit_keep(
 ) -> Result<(), GitError> {
     reset::keep(service, target)
 }
+/// `w`, `magit-reset-worktree`. Reached through the same
+/// `magit-read-branch-or-commit` reader as its four neighbours, which is
+/// what makes it a `reset_row!` despite running no `git reset` - see
+/// `wagit_domain::reset::worktree`.
+fn submit_worktree(
+    service: &dyn GitService,
+    _ctx: &Current,
+    _opts: &Options,
+    target: &str,
+) -> Result<(), GitError> {
+    reset::worktree(service, target)
+}
 fn submit_index(
     service: &dyn GitService,
     _ctx: &Current,
@@ -74,18 +83,13 @@ fn submit_index(
     reset::index(service, target)
 }
 
-/// A row Magit has that wagit can't run yet, listed in place and dimmed.
-fn unavailable(_service: &dyn GitService, _ctx: &Current, _opts: &Options) -> Result<(), GitError> {
-    Ok(())
-}
-
 /// `f`'s second step: candidates come from the revision the *first* step
 /// just answered, the same "later step narrows on an earlier one" shape
 /// magit's worktree-directory prefill already uses elsewhere in this
 /// engine. Falls back to an empty list on error rather than propagating -
 /// `Step::items` has no `Result` in its signature, and an empty list still
 /// accepts arbitrary typed text.
-fn revision_file_step(service: &dyn GitService, answers: &[String]) -> Vec<String> {
+fn revision_file_step<C>(service: &dyn GitService, _ctx: &C, answers: &[String]) -> Vec<String> {
     let Some(rev) = answers.first() else {
         return Vec::new();
     };
@@ -94,21 +98,25 @@ fn revision_file_step(service: &dyn GitService, answers: &[String]) -> Vec<Strin
 
 /// `f`: revision then file, in that order - `magit-file-checkout`'s own
 /// `interactive` spec reads them the same way.
-const FILE_CHECKOUT_STEPS: &[Step<dyn GitService>] = &[
+const FILE_CHECKOUT_STEPS: &[Step<dyn GitService, Current>] = &[
     Step {
+        require_match: Match::NonEmpty,
         prompt: "Checkout from revision (enter to confirm, esc to cancel):",
         items: Some(branch_step),
         initial: None,
         prompt_for: None,
         answered_by: None,
+        answered_by_ctx: None,
         choices: None,
     },
     Step {
+        require_match: Match::Exact,
         prompt: "Checkout file (enter to confirm, esc to cancel):",
         items: Some(revision_file_step),
         initial: None,
         prompt_for: None,
         answered_by: None,
+        answered_by_ctx: None,
         choices: None,
     },
 ];
@@ -125,19 +133,6 @@ fn submit_file_checkout(
     wagit_domain::reset::checkout_file(service, rev, file)
 }
 
-macro_rules! placeholder {
-    ($key:expr, $group:expr, $help:expr) => {
-        TransientAction {
-            key: $key,
-            group: $group,
-            help: $help,
-            available: always,
-            enabled: never,
-            command: Command::Immediate(unavailable),
-        }
-    };
-}
-
 macro_rules! reset_row {
     ($key:expr, $help:expr, $prompt:expr, $submit:expr) => {
         TransientAction {
@@ -149,6 +144,7 @@ macro_rules! reset_row {
             command: Command::NeedsSelection {
                 prompt: $prompt,
                 items: checkout_candidates,
+                require_match: Match::NonEmpty,
                 on_submit: $submit,
             },
         }
@@ -208,24 +204,53 @@ pub const ACTIONS: &[TransientAction<dyn GitService, Current, GitError>] = &[
         "Reset the index to (enter to confirm, esc to cancel):",
         submit_index
     ),
-    placeholder!("w", "Reset this", "worktree (only)"),
+    reset_row!(
+        "w",
+        "worktree (only)",
+        "Reset the worktree to (enter to confirm, esc to cancel):",
+        submit_worktree
+    ),
 ];
 
-/// `x`, `magit-reset-quickly` - the same `git reset --mixed` this table's
-/// own `m` row runs, reached without the popup. Its own second half (a
-/// prefix argument switching to `--hard`) has no equivalent here - wagit
-/// has no numeric-prefix-argument input at all, and `X h` already reaches
-/// a hard reset directly, so this covers exactly the command's default
-/// behaviour rather than an approximation of its prefix-argument one.
+/// `x`, `magit-reset-quickly` - the same `git reset` this table's own `m`
+/// and `h` rows run, reached without the popup.
+///
+/// **Both halves now**: `magit-reset-quickly` reads the prefix argument
+/// twice, once for `--hard` against `--mixed` and once to word the
+/// question, and #123 gave wagit a prefix argument to read. This doc said
+/// the second half "has no equivalent here - wagit has no
+/// numeric-prefix-argument input at all", which was true when written and
+/// is the stale-absolute shape this repo keeps recording.
+///
 /// Shares `branch_actions::branch_step` for its candidates rather than a
 /// second identical wrapper - unlike the cycling-algorithm duplication
 /// this repo keeps deliberately separate elsewhere (different write
 /// targets), this one varies by nothing at all.
-pub(crate) const QUICK_STEPS: &[Step<dyn GitService>] = &[Step {
-    prompt: "Reset HEAD and index to (enter to confirm, esc to cancel):",
+pub(crate) const QUICK_STEPS: &[Step<dyn GitService, crate::modal::PromptCtx>] = &[Step {
+    require_match: Match::NonEmpty,
+    prompt: RESET_QUICKLY_PROMPT,
     items: Some(branch_step),
     initial: None,
-    prompt_for: None,
+    // magit words this from the same `current-prefix-arg` it takes `hard`
+    // from - `(if current-prefix-arg (concat (bold "Hard") " reset %s to")
+    // "Reset %s to")`, magit-reset.el:104. Only the *shape* of that change
+    // is matched: wagit's base wording is already its own, naming what is
+    // reset where magit names the branch.
+    //
+    // It has to change, rather than being a nicety. Under `--hard` the
+    // plain sentence is actively wrong - the working tree goes too - and
+    // the question is the only thing on screen before it does.
+    prompt_for: Some(|ctx, _| match ctx {
+        crate::modal::PromptCtx::ResetQuickly { hard: true } => {
+            std::borrow::Cow::Borrowed(RESET_QUICKLY_HARD_PROMPT)
+        }
+        _ => std::borrow::Cow::Borrowed(RESET_QUICKLY_PROMPT),
+    }),
     answered_by: None,
+    answered_by_ctx: None,
     choices: None,
 }];
+
+const RESET_QUICKLY_PROMPT: &str = "Reset HEAD and index to (enter to confirm, esc to cancel):";
+const RESET_QUICKLY_HARD_PROMPT: &str =
+    "Hard reset HEAD, index and working tree to (enter to confirm, esc to cancel):";

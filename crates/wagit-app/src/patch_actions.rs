@@ -18,7 +18,7 @@
 //! `d` popup leaves them dim: there they would need gix rewrite tracking,
 //! here they are flags on a `git format-patch` that wagit shells out to.
 
-use crate::transient::{Command, Step, Switch, TransientAction};
+use crate::transient::{Command, Match, Step, Switch, TransientAction};
 use wagit_domain::GitError;
 use wagit_domain::service::prelude::*;
 use wagit_domain::types::PatchCreateArgs;
@@ -100,25 +100,25 @@ pub const ROOT_ACTIONS: &[TransientAction<dyn GitService, Ctx, GitError>] = &[
 pub const CREATE_SWITCHES: &[Switch] = &[
     Switch {
         key: "C-m b",
-        label: "Insert base commit (--base=)",
+        label: "Insert base commit (--base)",
         enabled: true,
         group: "Patch arguments",
     },
     Switch {
         key: "C-m v",
-        label: "Reroll count (--reroll-count=)",
+        label: "Reroll count (--reroll-count)",
         enabled: true,
         group: "Patch arguments",
     },
     Switch {
         key: "C-m d r",
-        label: "Insert range-diff (--range-diff=)",
+        label: "Insert range-diff (--range-diff)",
         enabled: true,
         group: "Patch arguments",
     },
     Switch {
         key: "C-m p",
-        label: "Subject Prefix (--subject-prefix=)",
+        label: "Subject Prefix (--subject-prefix)",
         enabled: true,
         group: "Patch arguments",
     },
@@ -136,7 +136,7 @@ pub const CREATE_SWITCHES: &[Switch] = &[
     },
     Switch {
         key: "C-m o",
-        label: "Output directory (--output-directory=)",
+        label: "Output directory (--output-directory)",
         enabled: true,
         group: "Patch arguments",
     },
@@ -160,7 +160,7 @@ pub const CREATE_SWITCHES: &[Switch] = &[
     },
     Switch {
         key: "-A",
-        label: "Diff algorithm (--diff-algorithm=)",
+        label: "Diff algorithm (--diff-algorithm)",
         enabled: true,
         group: "Diff arguments",
     },
@@ -201,21 +201,70 @@ pub fn create_args_from(options: &crate::transient::Options) -> PatchCreateArgs 
     }
 }
 
-pub type CreateCtx = ();
+/// What `magit-patch-create` resolves before it reads anything: the
+/// commits a region covers, in row order (#130).
+///
+/// `(magit-region-values 'commit t)` - **commits only**, where
+/// `magit-diff--dwim`'s own reader one file over passes `'(commit branch)`.
+/// A region of refs-buffer branch rows therefore answers `d d` and not
+/// this row, which is why `ContextProvider` has two readers rather than
+/// one shared by both.
+///
+/// Resolved when the popup opens rather than per keypress, as every other
+/// popup's scope is: nothing can change the region while a popup is up,
+/// since it consumes every key.
+#[derive(Clone)]
+pub struct CreateCtx {
+    pub region: Vec<String>,
+}
 
 fn create_always(_ctx: &CreateCtx) -> bool {
     true
 }
 
-/// Magit reads the range from the region or point; wagit has no commit
-/// selection inside a popup, so it asks - the same one question
-/// `magit-patch-create` falls back to.
-const CREATE_STEPS: &[Step<dyn GitService>] = &[Step {
+/// Whether the region has already answered the range read - magit's
+/// `if-let`, as a [`Step`] predicate.
+fn region_answers(ctx: &CreateCtx) -> bool {
+    !ctx.region.is_empty()
+}
+
+/// The range `magit-patch-create` formats, from whichever of its two arms
+/// answered (magit-patch.el:104):
+///
+/// ```elisp
+/// (if-let ((revs (magit-region-values 'commit t)))
+///     (concat (car (last revs)) "^.." (car revs))
+///   (let ((range (magit-read-range-or-commit "Create patches for range or commit")))
+///     (if (string-search ".." range) range (format "%s~..%s" range range))))
+/// ```
+///
+/// Both arms turn one *endpoint* into a range that includes it - the
+/// region's `^` and the bare answer's `~` - because `git format-patch
+/// <rev>` on its own means `<rev>..HEAD`, a different set of patches.
+fn create_range(ctx: &CreateCtx, answer: Option<&String>) -> Option<String> {
+    if let (Some(newest), Some(oldest)) = (ctx.region.first(), ctx.region.last()) {
+        return Some(format!("{oldest}^..{newest}"));
+    }
+    let answer = answer.filter(|range| !range.is_empty())?;
+    Some(if answer.contains("..") {
+        answer.clone()
+    } else {
+        format!("{answer}~..{answer}")
+    })
+}
+
+/// Magit reads the range from the region *or* asks - and wagit's popup
+/// now resolves the region too, so this is the `if-let`'s second arm
+/// alone: `Step::answered_by_ctx` skips it outright when the region has
+/// answered (#130), which is the same engine hook `A`/`V` use.
+const CREATE_STEPS: &[Step<dyn GitService, CreateCtx>] = &[Step {
+    require_match: Match::NonEmpty,
     prompt: "Create patches for range",
     prompt_for: None,
     answered_by: None,
+    answered_by_ctx: Some(region_answers),
     choices: None,
-    items: Some(|service, _answers| wagit_domain::branch::checkout_candidates(service)),
+    items: Some(|service, _ctx, _answers| wagit_domain::branch::checkout_candidates(service)),
     initial: None,
 }];
 
@@ -228,11 +277,11 @@ pub const CREATE_ACTIONS: &[TransientAction<dyn GitService, CreateCtx, GitError>
         enabled: create_always,
         command: Command::Steps {
             steps: CREATE_STEPS,
-            on_submit: |service, _ctx, options, answers| {
-                let Some(range) = answers.first().filter(|r| !r.is_empty()) else {
+            on_submit: |service, ctx, options, answers| {
+                let Some(range) = create_range(ctx, answers.first()) else {
                     return Ok(());
                 };
-                service.format_patch(range, &create_args_from(options))
+                service.format_patch(&range, &create_args_from(options))
             },
         },
     }];

@@ -201,15 +201,32 @@ pub fn list_refs(
     focus: &str,
     counts: RefCounts,
     args: &RefArgs,
+    margin: bool,
 ) -> Result<RefListing, GitError> {
     let gix = repo.gix();
     let focus = Focus::resolve(gix, focus, counts);
     let filter = Filter::resolve(gix, args);
     Ok(RefListing {
-        locals: local_branches(gix, focus.as_ref(), &filter)?,
-        remotes: remotes(gix, focus.as_ref(), &filter)?,
-        tags: tags(gix, focus.as_ref(), &filter)?,
+        locals: local_branches(gix, focus.as_ref(), &filter, margin)?,
+        remotes: remotes(gix, focus.as_ref(), &filter, margin)?,
+        tags: tags(gix, focus.as_ref(), &filter, margin)?,
     })
+}
+
+/// A ref row's margin: its tip's *committer* name and time -
+/// `magit-refs--maybe-format-margin`'s own `%cN%x00%ct`. Committer, not
+/// author: the one field this buffer's margin reads the other of, from
+/// every other margin-bearing buffer in wagit (#167).
+///
+/// `None` on any failure - a commit lookup that fails here is no worse
+/// than magit's own `if-let` failing, which falls through to a bare,
+/// blank margin overlay rather than an error.
+fn commit_margin(repo: &gix::Repository, id: gix::ObjectId) -> Option<(String, i64)> {
+    let commit = repo.find_commit(id).ok()?;
+    let committer = commit.committer().ok()?;
+    let name = committer.name.to_string();
+    let seconds = committer.time().ok()?.seconds;
+    Some((name, seconds))
 }
 
 /// Every `refs/heads/*`, refname order - `for-each-ref`'s own default,
@@ -223,12 +240,14 @@ fn local_branches(
     repo: &gix::Repository,
     focus: Option<&Focus>,
     filter: &Filter,
+    margin: bool,
 ) -> Result<Vec<LocalRef>, GitError> {
     let head_name = repo.head_name().ok().flatten();
     let mut out = Vec::new();
 
     if head_name.is_none() {
         if let Ok(id) = repo.head_id() {
+            let id = id.detach();
             out.push(LocalRef {
                 name: None,
                 is_head: true,
@@ -236,9 +255,10 @@ fn local_branches(
                 upstream_gone: false,
                 ahead: 0,
                 behind: 0,
-                summary: crate::refs::commit_summary(repo, id.detach())?,
-                tip: id.detach().to_string(),
-                focus_count: Focus::count(repo, focus, RefKind::Local, id.detach()),
+                summary: crate::refs::commit_summary(repo, id)?,
+                tip: id.to_string(),
+                focus_count: Focus::count(repo, focus, RefKind::Local, id),
+                margin: margin.then(|| commit_margin(repo, id)).flatten(),
             });
         }
     }
@@ -277,6 +297,7 @@ fn local_branches(
                 summary: crate::refs::commit_summary(repo, id)?,
                 tip: id.to_string(),
                 focus_count: Focus::count(repo, focus, RefKind::Local, id),
+                margin: margin.then(|| commit_margin(repo, id)).flatten(),
             },
         ));
     }
@@ -336,6 +357,7 @@ fn remotes(
     repo: &gix::Repository,
     focus: Option<&Focus>,
     filter: &Filter,
+    margin: bool,
 ) -> Result<Vec<RemoteRefs>, GitError> {
     let config = repo.config_snapshot();
     let mut out = Vec::new();
@@ -388,6 +410,7 @@ fn remotes(
                     summary: crate::refs::commit_summary(repo, id)?,
                     tip: id.to_string(),
                     focus_count: Focus::count(repo, focus, RefKind::Remote, id),
+                    margin: margin.then(|| commit_margin(repo, id)).flatten(),
                 },
             ));
         }
@@ -423,6 +446,7 @@ fn tags(
     repo: &gix::Repository,
     focus: Option<&Focus>,
     filter: &Filter,
+    margin: bool,
 ) -> Result<Vec<TagRef>, GitError> {
     let mut out = Vec::new();
     for mut reference in refs_under(repo, "refs/tags/")? {
@@ -473,6 +497,7 @@ fn tags(
                 message,
                 tip,
                 focus_count,
+                margin: margin.then(|| commit_margin(repo, peeled)).flatten(),
             },
         ));
     }

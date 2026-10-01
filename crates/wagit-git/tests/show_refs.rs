@@ -36,6 +36,7 @@ fn local_branches_carry_their_upstream_and_its_ahead_behind_counts() {
         "HEAD",
         RefCounts::Off,
         &RefArgs::default(),
+        false,
     )
     .expect("list refs");
 
@@ -83,6 +84,7 @@ fn a_detached_head_becomes_a_nameless_row_carrying_its_subject() {
         "HEAD",
         RefCounts::Off,
         &RefArgs::default(),
+        false,
     )
     .expect("list refs");
 
@@ -119,6 +121,7 @@ fn a_remotes_symbolic_head_marks_a_branch_rather_than_becoming_one() {
         "HEAD",
         RefCounts::Off,
         &RefArgs::default(),
+        false,
     )
     .expect("list refs");
 
@@ -151,6 +154,7 @@ fn a_tags_message_is_its_own_when_annotated_and_the_commits_otherwise() {
         "HEAD",
         RefCounts::Off,
         &RefArgs::default(),
+        false,
     )
     .expect("list refs");
 
@@ -183,6 +187,7 @@ fn a_deleted_upstream_is_reported_gone_rather_than_dropped() {
         "HEAD",
         RefCounts::Off,
         &RefArgs::default(),
+        false,
     )
     .expect("list refs");
     let main = &listing.locals[0];
@@ -216,7 +221,7 @@ fn the_focus_column_counts_every_ref_against_the_ref_the_buffer_opened_on() {
 
     let handle = repo_handle(repo.path());
     let counted = |counts| {
-        wagit_git::show_refs::list_refs(&handle, "HEAD", counts, &RefArgs::default())
+        wagit_git::show_refs::list_refs(&handle, "HEAD", counts, &RefArgs::default(), false)
             .expect("list refs")
     };
 
@@ -265,6 +270,7 @@ fn a_focus_ref_that_does_not_resolve_turns_the_counts_off() {
         "no-such-branch",
         RefCounts::All,
         &RefArgs::default(),
+        false,
     )
     .expect("list refs");
     assert!(listing.locals.iter().all(|b| b.focus_count.is_none()));
@@ -337,7 +343,7 @@ fn the_ref_filters_are_reachability_predicates() {
 
     let handle = repo_handle(repo.path());
     let names = |args: &RefArgs| {
-        wagit_git::show_refs::list_refs(&handle, "HEAD", RefCounts::Off, args)
+        wagit_git::show_refs::list_refs(&handle, "HEAD", RefCounts::Off, args, false)
             .expect("list refs")
             .locals
             .into_iter()
@@ -402,7 +408,7 @@ fn the_ref_filters_are_reachability_predicates() {
     run(repo.path(), &["tag", "on-main"]);
     run(repo.path(), &["tag", "on-ahead", "ahead"]);
     let tags = |args: &RefArgs| {
-        wagit_git::show_refs::list_refs(&handle, "HEAD", RefCounts::Off, args)
+        wagit_git::show_refs::list_refs(&handle, "HEAD", RefCounts::Off, args, false)
             .expect("list refs")
             .tags
             .into_iter()
@@ -437,6 +443,7 @@ fn an_unimplemented_sort_key_leaves_refname_order() {
                 sort: sort.map(str::to_string),
                 ..RefArgs::default()
             },
+            false,
         )
         .expect("list refs")
         .locals

@@ -274,9 +274,16 @@ fn branch_tag_is_none_when_unreachable_and_set_once_tagged() {
     let (branch, ..) = status(&repo_handle(repo.path())).expect("status");
     assert_eq!(branch.tag, None);
 
+    // Lightweight, so this also covers `--tags` reaching a tag that is not
+    // an object of its own.
     run(repo.path(), &["tag", "v1.0.0"]);
     let (branch, ..) = status(&repo_handle(repo.path())).expect("status");
-    assert_eq!(branch.tag.as_deref(), Some("v1.0.0"));
+    let tag = branch.tag.expect("a current tag");
+    assert_eq!(tag.tag, "v1.0.0");
+    assert_eq!(
+        tag.commits_since, 0,
+        "HEAD is on the tag, and magit prints no count there"
+    );
 }
 
 #[test]

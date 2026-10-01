@@ -43,6 +43,32 @@ fn list_stashes_returns_newest_first_with_custom_messages() {
     );
 }
 
+/// magit reads `%gd%x00%aN%x00%at%x00%gs` over `refs/stash`, so every stash
+/// row carries an author and a date besides its message - the two fields
+/// `magit-stashes-margin` needs. They come off the reflog line's own
+/// signature here rather than from a second read, since that is where git
+/// wrote them.
+#[test]
+fn a_stash_carries_the_author_and_date_its_margin_is_drawn_from() {
+    let repo = init_repo();
+    let before = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("a clock after 1970")
+        .as_secs() as i64;
+
+    std::fs::write(repo.path().join("committed.txt"), "stashed\n").unwrap();
+    run(repo.path(), &["stash", "push", "-q", "-m", "dated"]);
+
+    let stashes = list_stashes(&repo_handle(repo.path())).expect("list_stashes");
+    let stash = stashes.first().expect("one stash");
+    assert_eq!(stash.author, "Test");
+    assert!(
+        stash.date >= before,
+        "stashed just now, not at the epoch: {} < {before}",
+        stash.date
+    );
+}
+
 fn repo_handle(path: &std::path::Path) -> wagit_git::Repository {
     wagit_git::Repository::open(path).expect("open repository")
 }

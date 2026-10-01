@@ -67,6 +67,14 @@ is enforced by the manifests rather than by discipline:
 If a change needs something new on screen, add it to the view and build it
 in the session, rather than widening what the renderer can see.
 
+`CONTEXT.md` is the glossary — what a section, a transient, a row and a
+terminal job each are, and which word wins where Magit and common usage
+disagree. `docs/adr/` records the decisions behind the arrangement above:
+why the direction is enforced rather than documented, why the tests drive
+real git, and why one keypress is driven to completion by the `Driver`.
+Read the ADR for an area before changing it; a decision reversed by
+accident is the expensive kind.
+
 ## Where a test goes
 
 | Directory | For | Runs git? |

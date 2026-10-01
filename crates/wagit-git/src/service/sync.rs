@@ -15,12 +15,21 @@ impl SyncOps for Repository {
             PushTarget::SetUpstream => vec!["-u", "origin", "HEAD"],
             PushTarget::Explicit(target) => target.split_whitespace().collect(),
             PushTarget::Tag { tag, remote } => vec![remote, tag],
+            // Magit's `magit-push-matching` pushes the bare `:` refspec.
+            PushTarget::Matching { remote } => vec!["-v", remote, ":"],
+            PushTarget::Refspecs { remote, refspecs } => {
+                let mut args = vec!["-v", remote];
+                args.extend(refspecs.iter().map(String::as_str));
+                args
+            }
         };
         crate::commands::push(
             self.workdir(),
             &crate::commands::PushOptions {
                 force_with_lease: options.force_with_lease,
+                force: options.force,
                 no_verify: options.no_verify,
+                dry_run: options.dry_run,
                 tags: options.tags,
                 follow_tags: options.follow_tags,
                 remote_args: &remote_args,
@@ -41,6 +50,9 @@ impl SyncOps for Repository {
             FetchTarget::Upstream => vec![],
             FetchTarget::PushRemote => push_remote.as_deref().into_iter().collect(),
             FetchTarget::Explicit(remote) => remote.split_whitespace().collect(),
+            // Magit `cons`es the ref ahead of the switches, so it lands
+            // right after the remote - `git fetch <remote> <refspec>`.
+            FetchTarget::Ref { remote, refspec } => vec![remote, refspec],
             FetchTarget::AllRemotes => vec!["--all"],
         };
         crate::commands::fetch(

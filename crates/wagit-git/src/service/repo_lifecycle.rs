@@ -17,4 +17,7 @@ impl RepoLifecycleOps for Repository {
     fn toplevel_of(&self, directory: &str) -> Option<String> {
         crate::commands::toplevel_of(std::path::Path::new(directory))
     }
+    fn worktree_root(&self) -> String {
+        self.workdir().display().to_string()
+    }
 }

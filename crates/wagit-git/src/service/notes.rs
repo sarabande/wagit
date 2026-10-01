@@ -12,30 +12,19 @@ impl NotesOps for Repository {
                 .any(|entry| entry.is_ok_and(|e| !e.file_name().to_string_lossy().starts_with('.')))
         })
     }
-    fn notes_remove(
-        &self,
-        commit: &str,
-        args: &wagit_domain::types::NotesArgs,
-    ) -> Result<(), GitError> {
-        crate::commands::notes(self.workdir(), &["remove"], args, Some(commit))
+    fn notes_edit(&self, commit: &str, notes_ref: Option<&str>) -> Result<(), GitError> {
+        crate::commands::notes_edit(self.workdir(), notes_ref, commit)
     }
-    fn notes_merge(
-        &self,
-        reference: &str,
-        args: &wagit_domain::types::NotesArgs,
-    ) -> Result<(), GitError> {
-        crate::commands::notes(self.workdir(), &["merge"], args, Some(reference))
+    fn notes_remove(&self, commit: &str, notes_ref: Option<&str>) -> Result<(), GitError> {
+        crate::commands::notes_remove(self.workdir(), notes_ref, commit)
     }
-    fn notes_prune(&self, args: &wagit_domain::types::NotesArgs) -> Result<(), GitError> {
-        crate::commands::notes(self.workdir(), &["prune"], args, None)
+    fn notes_merge(&self, reference: &str) -> Result<(), GitError> {
+        crate::commands::notes_merge(self.workdir(), reference)
+    }
+    fn notes_prune(&self, dry_run: bool) -> Result<(), GitError> {
+        crate::commands::notes_prune(self.workdir(), dry_run)
     }
     fn notes_merge_finish(&self, abort: bool) -> Result<(), GitError> {
-        let flag = if abort { "--abort" } else { "--commit" };
-        crate::commands::notes(
-            self.workdir(),
-            &["merge", flag],
-            &wagit_domain::types::NotesArgs::default(),
-            None,
-        )
+        crate::commands::notes_merge_finish(self.workdir(), abort)
     }
 }

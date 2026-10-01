@@ -208,3 +208,111 @@ fn revision_files_excludes_directory_entries_themselves() {
         "the directory itself is not a candidate: {files:?}"
     );
 }
+
+/// `w`, `magit-reset-worktree` - which is not a reset at all.
+/// `magit-with-temp-index` reads the target's tree into a *temporary*
+/// index file and runs `git checkout-index --all --force` against that,
+/// so the worktree becomes the target's content while HEAD and the real
+/// index are left exactly where they were.
+#[test]
+fn worktree_moves_while_head_and_the_index_stay() {
+    let repo = init_repo();
+    loaded(repo.path());
+    let service = Repository::open(repo.path()).expect("open repo");
+    let staged_before = git(repo.path(), &["diff", "--cached", "--name-status"]);
+
+    reset::worktree(&service, "HEAD~1").expect("reset worktree");
+
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join("committed.txt")).unwrap(),
+        "line1\nline2\nline3\n",
+        "the worktree carries the target commit's content"
+    );
+    assert_eq!(head_subject(repo.path()), "second", "HEAD did not move");
+    assert_eq!(
+        git(repo.path(), &["diff", "--cached", "--name-status"]),
+        staged_before,
+        "and neither did the index"
+    );
+}
+
+/// The temporary index is magit's `index.magit.<random>` in the git
+/// directory, deleted by an `unwind-protect` - so a run leaves none
+/// behind.
+#[test]
+fn the_temporary_index_is_cleaned_up() {
+    let repo = init_repo();
+    loaded(repo.path());
+    let service = Repository::open(repo.path()).expect("open repo");
+
+    reset::worktree(&service, "HEAD~1").expect("reset worktree");
+
+    assert!(
+        temp_indexes(repo.path()).is_empty(),
+        "{:?}",
+        temp_indexes(repo.path())
+    );
+}
+
+/// Any temporary index left in the git directory - magit puts its own
+/// `index.magit.<random>` there rather than in the worktree, where it
+/// would show up as an untracked file for as long as it existed.
+fn temp_indexes(repo: &std::path::Path) -> Vec<String> {
+    std::fs::read_dir(repo.join(".git"))
+        .expect("read .git")
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with("index.wagit"))
+        .collect()
+}
+
+/// A tree git cannot read is an error rather than a silent no-op. Nothing
+/// is left behind, though that is because `read-tree` never wrote the file
+/// - the case the `unwind-protect` is actually for is the next test.
+#[test]
+fn a_tree_that_cannot_be_read_is_an_error() {
+    let repo = init_repo();
+    let service = Repository::open(repo.path()).expect("open repo");
+
+    let failure = reset::worktree(&service, "no-such-revision");
+
+    assert!(failure.is_err(), "git refused the tree");
+    assert!(temp_indexes(repo.path()).is_empty());
+}
+
+/// The cleanup that magit's `unwind-protect` is for: the tree read fine,
+/// the temporary index was written, and then the *checkout* failed. The
+/// file still goes.
+///
+/// A read-only parent directory is what makes `checkout-index` fail
+/// ("unable to unlink old 'sub/f.txt': Permission denied") - it has to be
+/// restored afterwards, or the temporary directory cannot be cleaned up
+/// either.
+#[test]
+fn a_failed_checkout_still_removes_the_temporary_index() {
+    let repo = init_repo();
+    std::fs::create_dir(repo.path().join("sub")).expect("mkdir");
+    std::fs::write(repo.path().join("sub/f.txt"), "one\n").expect("write");
+    run(repo.path(), &["add", "sub/f.txt"]);
+    run(repo.path(), &["commit", "-q", "-m", "second"]);
+    let service = Repository::open(repo.path()).expect("open repo");
+    set_mode(&repo.path().join("sub"), 0o500);
+
+    let failure = reset::worktree(&service, "HEAD");
+
+    set_mode(&repo.path().join("sub"), 0o700);
+    assert!(
+        failure.is_err(),
+        "the checkout could not write: {failure:?}"
+    );
+    assert!(
+        temp_indexes(repo.path()).is_empty(),
+        "{:?}",
+        temp_indexes(repo.path())
+    );
+}
+
+fn set_mode(path: &std::path::Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).expect("chmod");
+}

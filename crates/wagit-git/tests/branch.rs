@@ -1,7 +1,10 @@
 mod support;
 
 use support::{init_repo, run};
-use wagit_git::commands::{checkout, create_branch_and_checkout, list_branches_by_recency};
+use wagit_git::commands::{
+    checkout, commit_authors, create_branch_and_checkout, list_branches_by_recency, list_refnames,
+    list_remote_branches_by_recency,
+};
 
 fn commit_with_date(repo: &std::path::Path, message: &str, date: &str) {
     let status = std::process::Command::new("git")
@@ -119,4 +122,139 @@ fn list_branches_by_recency_includes_remote_tracking_branches() {
         branches.contains(&"origin/remote-only".to_string()),
         "expected origin/remote-only in {branches:?}"
     );
+}
+
+/// `magit-list-refs` excludes symbolic references, and
+/// `refs/remotes/<remote>/HEAD` is one - so magit never offers it as a
+/// branch. wagit filtered it by name (`ends_with("/HEAD")`), which never
+/// fired: `%(refname:short)` renders that ref as the bare remote name,
+/// so the picker offered a candidate called `origin`, and checking it out
+/// silently detaches HEAD at whatever the remote's default branch points
+/// at. Found while adding the sibling listing below.
+#[test]
+fn a_remotes_symbolic_head_is_not_a_branch_candidate() {
+    let repo = init_repo();
+    let remote = tempfile::TempDir::new().expect("create temp dir");
+    run(remote.path(), &["init", "-q", "--bare"]);
+    run(
+        repo.path(),
+        &["remote", "add", "origin", remote.path().to_str().unwrap()],
+    );
+    run(repo.path(), &["push", "-q", "origin", "main"]);
+    run(repo.path(), &["remote", "set-head", "origin", "main"]);
+
+    let branches = list_branches_by_recency(repo.path()).expect("list branches");
+
+    assert!(
+        branches.contains(&"origin/main".to_string()),
+        "the branch itself is still listed: {branches:?}"
+    );
+    assert!(
+        !branches.iter().any(|b| b == "origin"),
+        "refs/remotes/origin/HEAD shortens to `origin`, and must not be \
+         offered as something to check out: {branches:?}"
+    );
+}
+
+/// `magit-list-remote-branch-names REMOTE t`: the local
+/// `refs/remotes/<remote>/*` refs, named *relative* to the remote - which
+/// is what `git fetch <remote> <branch>` wants, and what the fetch
+/// popup's `o` completes over.
+#[test]
+fn remote_branch_candidates_are_relative_to_their_remote() {
+    let repo = init_repo();
+    let remote = tempfile::TempDir::new().expect("create temp dir");
+    run(remote.path(), &["init", "-q", "--bare"]);
+    let second = tempfile::TempDir::new().expect("create temp dir");
+    run(second.path(), &["init", "-q", "--bare"]);
+    run(
+        repo.path(),
+        &["remote", "add", "origin", remote.path().to_str().unwrap()],
+    );
+    run(
+        repo.path(),
+        &["remote", "add", "other", second.path().to_str().unwrap()],
+    );
+    run(repo.path(), &["push", "-q", "origin", "main"]);
+    run(repo.path(), &["push", "-q", "origin", "main:side"]);
+    run(repo.path(), &["push", "-q", "other", "main:elsewhere"]);
+    run(repo.path(), &["remote", "set-head", "origin", "main"]);
+
+    let mut branches =
+        list_remote_branches_by_recency(repo.path(), "origin").expect("list remote branches");
+    branches.sort();
+
+    assert_eq!(
+        branches,
+        vec!["main".to_string(), "side".to_string()],
+        "relative to `origin`: no `origin/` prefix, no symbolic HEAD, and \
+         nothing from the other remote"
+    );
+}
+
+/// `magit-list-refnames` with no arguments: `refs/heads`, `refs/remotes`
+/// and `refs/tags`, short names - and, being `magit-list-refs` underneath,
+/// symbolic refs excluded, so a remote's `HEAD` is no more a candidate
+/// here than it is a branch.
+#[test]
+fn refnames_span_branches_remotes_and_tags_but_not_symrefs() {
+    let repo = init_repo();
+    let remote = tempfile::TempDir::new().expect("create temp dir");
+    run(remote.path(), &["init", "-q", "--bare"]);
+    run(
+        repo.path(),
+        &["remote", "add", "origin", remote.path().to_str().unwrap()],
+    );
+    run(repo.path(), &["push", "-q", "origin", "main"]);
+    run(repo.path(), &["remote", "set-head", "origin", "main"]);
+    run(repo.path(), &["tag", "v1.0"]);
+
+    let mut names = list_refnames(repo.path()).expect("list refnames");
+    names.sort();
+
+    assert_eq!(
+        names,
+        vec![
+            "main".to_string(),
+            "origin/main".to_string(),
+            "v1.0".to_string()
+        ],
+        "no bare `origin` from refs/remotes/origin/HEAD"
+    );
+}
+
+/// `magit-transient-read-person`'s candidates - `git shortlog -n -s -e
+/// HEAD`, whose lines are leading spaces, a count, a tab, then
+/// `Name <email>`. Only what follows the tab is kept.
+#[test]
+fn commit_authors_are_shortlogs_people_without_its_counts() {
+    let repo = init_repo();
+    commit_as(repo.path(), "Ada Lovelace", "ada@example.com");
+    commit_as(repo.path(), "Ada Lovelace", "ada@example.com");
+    commit_as(repo.path(), "Grace Hopper", "grace@example.com");
+
+    let authors = commit_authors(repo.path()).expect("list authors");
+
+    assert_eq!(
+        authors.first().map(String::as_str),
+        Some("Ada Lovelace <ada@example.com>"),
+        "most commits first, as `-n` asks: {authors:?}"
+    );
+    assert!(
+        authors.contains(&"Grace Hopper <grace@example.com>".to_string()),
+        "{authors:?}"
+    );
+}
+
+fn commit_as(repo: &std::path::Path, name: &str, email: &str) {
+    let status = std::process::Command::new("git")
+        .args(["commit", "-q", "--allow-empty", "-m", "by someone"])
+        .env("GIT_AUTHOR_NAME", name)
+        .env("GIT_AUTHOR_EMAIL", email)
+        .env("GIT_COMMITTER_NAME", name)
+        .env("GIT_COMMITTER_EMAIL", email)
+        .current_dir(repo)
+        .status()
+        .expect("run git commit");
+    assert!(status.success());
 }

@@ -12,7 +12,7 @@
 
 mod support;
 
-use support::{init_repo, run};
+use support::{TestDriver, init_repo, new_driver, run};
 
 use wagit_app::{App, Key, KeyCode};
 use wagit_domain::service::prelude::*;
@@ -77,10 +77,10 @@ fn confirm_prompt(app: &App) -> String {
 /// own commit plus two more pushes the commit under test one row below
 /// HEAD, which is what lets a test set up "the worktree has since moved
 /// on" without the target commit being what's currently checked out.
-fn open_second_commit(app: &mut App) {
+fn open_second_commit(driver: &mut TestDriver, app: &mut App) {
     app.open_log().expect("open_log");
-    app.handle_key(key('n'));
-    app.handle_key(Key::new(KeyCode::Enter));
+    driver.press(app, key('n'));
+    driver.press(app, Key::new(KeyCode::Enter));
     assert!(
         matches!(app.view().header, wagit_view::Header::Revision { .. }),
         "expected the revision buffer to open"
@@ -102,10 +102,12 @@ fn apply_on_a_hunk_reapplies_an_older_commits_change_to_the_worktree() {
     run(repo.path(), &["commit", "-q", "-am", "third commit"]);
 
     let mut app = new_app(repo.path());
-    open_second_commit(&mut app);
+
+    let mut driver = new_driver(repo.path());
+    open_second_commit(&mut driver, &mut app);
     app.select(hunk_row_index(&app, "committed.txt"));
 
-    app.handle_key(key('a'));
+    driver.press(&mut app, key('a'));
 
     assert_eq!(
         file_contents(repo.path()),
@@ -139,10 +141,12 @@ fn apply_on_a_file_row_applies_every_hunk() {
     run(repo.path(), &["commit", "-q", "-am", "third commit"]);
 
     let mut app = new_app(repo.path());
-    open_second_commit(&mut app);
+
+    let mut driver = new_driver(repo.path());
+    open_second_commit(&mut driver, &mut app);
     app.select(file_row_index(&app, "committed.txt"));
 
-    app.handle_key(key('a'));
+    driver.press(&mut app, key('a'));
 
     assert_eq!(file_contents(repo.path()), "line1\nCHANGED\nline3\n");
 }
@@ -175,10 +179,12 @@ fn apply_on_a_file_row_that_ends_mid_line_applies_every_hunk() {
     run(repo.path(), &["commit", "-q", "-am", "third commit"]);
 
     let mut app = new_app(repo.path());
-    open_second_commit(&mut app);
+
+    let mut driver = new_driver(repo.path());
+    open_second_commit(&mut driver, &mut app);
     app.select(file_row_index(&app, "committed.txt"));
 
-    app.handle_key(key('a'));
+    driver.press(&mut app, key('a'));
 
     assert_eq!(
         file_contents(repo.path()),
@@ -196,11 +202,13 @@ fn reverse_asks_before_touching_the_worktree() {
     run(repo.path(), &["commit", "-q", "-am", "second commit"]);
 
     let mut app = new_app(repo.path());
+
+    let mut driver = new_driver(repo.path());
     app.open_log().expect("open_log");
-    app.handle_key(Key::new(KeyCode::Enter));
+    driver.press(&mut app, Key::new(KeyCode::Enter));
     app.select(hunk_row_index(&app, "committed.txt"));
 
-    app.handle_key(key('v'));
+    driver.press(&mut app, key('v'));
 
     assert_eq!(
         confirm_prompt(&app),
@@ -223,12 +231,14 @@ fn reverse_on_a_hunk_undoes_that_commits_change_in_the_worktree_only() {
     run(repo.path(), &["commit", "-q", "-am", "second commit"]);
 
     let mut app = new_app(repo.path());
+
+    let mut driver = new_driver(repo.path());
     app.open_log().expect("open_log");
-    app.handle_key(Key::new(KeyCode::Enter));
+    driver.press(&mut app, Key::new(KeyCode::Enter));
     app.select(hunk_row_index(&app, "committed.txt"));
 
-    app.handle_key(key('v'));
-    app.handle_key(key('y'));
+    driver.press(&mut app, key('v'));
+    driver.press(&mut app, key('y'));
 
     assert_eq!(file_contents(repo.path()), "line1\nline2\nline3\n");
 
@@ -259,16 +269,18 @@ fn apply_and_reverse_do_nothing_on_a_status_buffer_hunk() {
     std::fs::write(repo.path().join("committed.txt"), "line1\nCHANGED\nline3\n").unwrap();
 
     let mut app = new_app(repo.path());
+
+    let mut driver = new_driver(repo.path());
     app.select(hunk_row_index(&app, "committed.txt"));
 
-    app.handle_key(key('a'));
+    driver.press(&mut app, key('a'));
     assert_eq!(
         file_contents(repo.path()),
         "line1\nCHANGED\nline3\n",
         "apply does nothing outside a diff buffer"
     );
 
-    app.handle_key(key('v'));
+    driver.press(&mut app, key('v'));
     assert!(
         app.view().modal.is_none(),
         "reverse does not even open a confirmation outside a diff buffer"
@@ -290,15 +302,17 @@ fn apply_and_reverse_do_nothing_in_an_unstaged_diff_buffer() {
     std::fs::write(repo.path().join("committed.txt"), "line1\nCHANGED\nline3\n").unwrap();
 
     let mut app = new_app(repo.path());
-    app.handle_key(key('d'));
-    app.handle_key(key('u'));
+
+    let mut driver = new_driver(repo.path());
+    driver.press(&mut app, key('d'));
+    driver.press(&mut app, key('u'));
     assert!(
         matches!(app.view().header, wagit_view::Header::Log { subject } if subject == "Unstaged changes"),
         "expected the `d u` plain diff buffer to open"
     );
     app.select(hunk_row_index(&app, "committed.txt"));
 
-    app.handle_key(key('a'));
+    driver.press(&mut app, key('a'));
     assert_eq!(
         file_contents(repo.path()),
         "line1\nCHANGED\nline3\n",
@@ -306,7 +320,7 @@ fn apply_and_reverse_do_nothing_in_an_unstaged_diff_buffer() {
     );
     assert_refused_cleanly(&app);
 
-    app.handle_key(key('v'));
+    driver.press(&mut app, key('v'));
     assert!(
         app.view().modal.is_none(),
         "reverse does not open a confirmation in an unstaged plain diff buffer either"
@@ -327,20 +341,22 @@ fn reverse_works_in_a_worktree_diff_buffer() {
     std::fs::write(repo.path().join("committed.txt"), "line1\nCHANGED\nline3\n").unwrap();
 
     let mut app = new_app(repo.path());
-    app.handle_key(key('d'));
-    app.handle_key(key('w'));
+
+    let mut driver = new_driver(repo.path());
+    driver.press(&mut app, key('d'));
+    driver.press(&mut app, key('w'));
     assert!(
-        matches!(app.view().header, wagit_view::Header::Log { subject } if subject == "Worktree"),
+        matches!(app.view().header, wagit_view::Header::Log { subject } if subject == "Changes from HEAD to working tree"),
         "expected the `d w` plain diff buffer to open"
     );
     app.select(hunk_row_index(&app, "committed.txt"));
 
-    app.handle_key(key('v'));
+    driver.press(&mut app, key('v'));
     assert_eq!(
         confirm_prompt(&app),
         "Reverse hunk in committed.txt? (y or n)"
     );
-    app.handle_key(key('y'));
+    driver.press(&mut app, key('y'));
 
     assert_eq!(
         file_contents(repo.path()),
@@ -364,13 +380,15 @@ fn apply_works_in_a_worktree_diff_buffer() {
     std::fs::write(repo.path().join("committed.txt"), "line1\nCHANGED\nline3\n").unwrap();
 
     let mut app = new_app(repo.path());
-    app.handle_key(key('d'));
-    app.handle_key(key('w'));
+
+    let mut driver = new_driver(repo.path());
+    driver.press(&mut app, key('d'));
+    driver.press(&mut app, key('w'));
     app.select(hunk_row_index(&app, "committed.txt"));
 
     std::fs::write(repo.path().join("committed.txt"), "line1\nline2\nline3\n").unwrap();
 
-    app.handle_key(key('a'));
+    driver.press(&mut app, key('a'));
 
     assert_eq!(
         file_contents(repo.path()),
@@ -392,19 +410,21 @@ fn apply_works_in_a_range_diff_buffer() {
     run(repo.path(), &["commit", "-q", "-am", "third commit"]);
 
     let mut app = new_app(repo.path());
-    app.handle_key(key('d'));
-    app.handle_key(key('r'));
+
+    let mut driver = new_driver(repo.path());
+    driver.press(&mut app, key('d'));
+    driver.press(&mut app, key('r'));
     for c in "HEAD~2..HEAD~1".chars() {
-        app.handle_key(key(c));
+        driver.press(&mut app, key(c));
     }
-    app.handle_key(Key::new(KeyCode::Enter));
+    driver.press(&mut app, Key::new(KeyCode::Enter));
     assert!(
         matches!(app.view().header, wagit_view::Header::Log { .. }),
         "expected the `d r` range diff buffer to open"
     );
     app.select(hunk_row_index(&app, "committed.txt"));
 
-    app.handle_key(key('a'));
+    driver.press(&mut app, key('a'));
 
     assert_eq!(
         file_contents(repo.path()),
@@ -423,16 +443,18 @@ fn reverse_works_in_a_range_diff_buffer() {
     run(repo.path(), &["commit", "-q", "-am", "second commit"]);
 
     let mut app = new_app(repo.path());
-    app.handle_key(key('d'));
-    app.handle_key(key('r'));
+
+    let mut driver = new_driver(repo.path());
+    driver.press(&mut app, key('d'));
+    driver.press(&mut app, key('r'));
     for c in "HEAD~1..HEAD".chars() {
-        app.handle_key(key(c));
+        driver.press(&mut app, key(c));
     }
-    app.handle_key(Key::new(KeyCode::Enter));
+    driver.press(&mut app, Key::new(KeyCode::Enter));
     app.select(hunk_row_index(&app, "committed.txt"));
 
-    app.handle_key(key('v'));
-    app.handle_key(key('y'));
+    driver.press(&mut app, key('v'));
+    driver.press(&mut app, key('y'));
 
     assert_eq!(
         file_contents(repo.path()),
@@ -455,15 +477,17 @@ fn apply_is_refused_but_reverse_works_in_a_staged_diff_buffer() {
     run(repo.path(), &["add", "committed.txt"]);
 
     let mut app = new_app(repo.path());
-    app.handle_key(key('d'));
-    app.handle_key(key('s'));
+
+    let mut driver = new_driver(repo.path());
+    driver.press(&mut app, key('d'));
+    driver.press(&mut app, key('s'));
     assert!(
         matches!(app.view().header, wagit_view::Header::Log { subject } if subject == "Staged changes"),
         "expected the `d s` plain diff buffer to open"
     );
     app.select(hunk_row_index(&app, "committed.txt"));
 
-    app.handle_key(key('a'));
+    driver.press(&mut app, key('a'));
     assert_eq!(
         file_contents(repo.path()),
         "line1\nCHANGED\nline3\n",
@@ -471,8 +495,8 @@ fn apply_is_refused_but_reverse_works_in_a_staged_diff_buffer() {
     );
     assert_refused_cleanly(&app);
 
-    app.handle_key(key('v'));
-    app.handle_key(key('y'));
+    driver.press(&mut app, key('v'));
+    driver.press(&mut app, key('y'));
     assert_eq!(
         file_contents(repo.path()),
         "line1\nline2\nline3\n",
@@ -495,54 +519,62 @@ fn apply_is_refused_but_reverse_works_in_a_staged_diff_buffer() {
     );
 }
 
-/// `DiffQuery::CommitFiles` (`d t`, "Show stash") has no literal Magit
-/// counterpart - `d t` opens `magit-stash-mode` there, unconditionally
-/// `'committed` the same way revision/stash buffers are (the first clause
-/// of `magit-diff-type`'s `cond`, matched on `derived-mode-p` before any
-/// section is considered) - so it belongs in the same allowed bucket as
-/// `Worktree`/`Range`, not a variant `plain_diff_allows` could silently
-/// drop without a match-arm-specific test catching it.
+/// `a` works in the buffer `d t` "Show stash" opens.
+///
+/// That row is `magit-stash-show`, unconditionally `'committed` by the
+/// first clause of `magit-diff-type`'s `cond` (matched on `derived-mode-p`
+/// before any section is considered), so both directions are allowed.
+///
+/// What this covers is the *entry point*: that reaching a stash buffer
+/// through the popup rather than through `RET` still resolves a hunk to
+/// apply. It once covered a `DiffQuery::CommitFiles` arm in
+/// `plain_diff_allows`, and was named for it until #108 deleted that
+/// variant - the name is the half that gets believed, so it moved with
+/// the behaviour rather than being explained away in prose.
 #[test]
-fn apply_works_for_a_stashs_commit_files_diff() {
+fn apply_works_in_the_buffer_d_t_opens() {
     let repo = init_repo();
     std::fs::write(repo.path().join("committed.txt"), "stashed away\n").unwrap();
     run(repo.path(), &["stash", "push", "-m", "one change", "-q"]);
 
     let mut app = new_app(repo.path());
-    app.handle_key(key('d'));
-    app.handle_key(key('t'));
-    app.handle_key(Key::new(KeyCode::Enter));
+
+    let mut driver = new_driver(repo.path());
+    driver.press(&mut app, key('d'));
+    driver.press(&mut app, key('t'));
+    driver.press(&mut app, Key::new(KeyCode::Enter));
     assert!(
         matches!(app.view().header, wagit_view::Header::Log { .. }),
         "expected the `d t` plain diff buffer to open"
     );
     app.select(hunk_row_index(&app, "committed.txt"));
 
-    app.handle_key(key('a'));
+    driver.press(&mut app, key('a'));
 
     assert_eq!(file_contents(repo.path()), "stashed away\n");
 }
 
-/// The other direction on the same `d t` entry point - closes the third
-/// arch-review-flagged gap, for `CommitFiles`. Puts the stash's own change
-/// into the worktree directly (mirroring what the test above proves `a`
-/// does) so there is something for `v` to undo.
+/// The other direction on the same `d t` entry point. Puts the stash's own
+/// change into the worktree directly (mirroring what the test above proves
+/// `a` does) so there is something for `v` to undo.
 #[test]
-fn reverse_works_for_a_stashs_commit_files_diff() {
+fn reverse_works_in_the_buffer_d_t_opens() {
     let repo = init_repo();
     std::fs::write(repo.path().join("committed.txt"), "stashed away\n").unwrap();
     run(repo.path(), &["stash", "push", "-m", "one change", "-q"]);
 
     let mut app = new_app(repo.path());
-    app.handle_key(key('d'));
-    app.handle_key(key('t'));
-    app.handle_key(Key::new(KeyCode::Enter));
+
+    let mut driver = new_driver(repo.path());
+    driver.press(&mut app, key('d'));
+    driver.press(&mut app, key('t'));
+    driver.press(&mut app, Key::new(KeyCode::Enter));
     app.select(hunk_row_index(&app, "committed.txt"));
 
     std::fs::write(repo.path().join("committed.txt"), "stashed away\n").unwrap();
 
-    app.handle_key(key('v'));
-    app.handle_key(key('y'));
+    driver.press(&mut app, key('v'));
+    driver.press(&mut app, key('y'));
 
     assert_eq!(file_contents(repo.path()), "line1\nline2\nline3\n");
 }
@@ -598,10 +630,12 @@ fn apply_works_on_a_stash_hunk() {
     run(repo.path(), &["stash", "push", "-m", "one change", "-q"]);
 
     let mut app = new_app(repo.path());
+
+    let mut driver = new_driver(repo.path());
     open_stash(&mut app);
     app.select(hunk_row_after(&app, SectionKind::Unstaged, "committed.txt"));
 
-    app.handle_key(key('a'));
+    driver.press(&mut app, key('a'));
 
     assert_eq!(file_contents(repo.path()), "stashed away\n");
 }
@@ -627,10 +661,12 @@ fn apply_resolves_the_hunk_from_the_section_actually_selected() {
     run(repo.path(), &["stash", "push", "-m", "mixed", "-q"]);
 
     let mut app = new_app(repo.path());
+
+    let mut driver = new_driver(repo.path());
     open_stash(&mut app);
     app.select(hunk_row_after(&app, SectionKind::Staged, "committed.txt"));
 
-    app.handle_key(key('a'));
+    driver.press(&mut app, key('a'));
 
     assert_eq!(
         file_contents(repo.path()),
@@ -656,10 +692,12 @@ fn apply_works_on_a_stashs_untracked_hunk() {
     assert!(!repo.path().join("new.txt").exists(), "stashed away");
 
     let mut app = new_app(repo.path());
+
+    let mut driver = new_driver(repo.path());
     open_stash(&mut app);
     app.select(hunk_row_after(&app, SectionKind::Untracked, "new.txt"));
 
-    app.handle_key(key('a'));
+    driver.press(&mut app, key('a'));
 
     assert_eq!(
         std::fs::read_to_string(repo.path().join("new.txt")).unwrap(),
@@ -688,11 +726,13 @@ fn apply_from_the_dispatch_popup_reapplies_the_hunk_to_the_worktree() {
     run(repo.path(), &["commit", "-q", "-am", "third commit"]);
 
     let mut app = new_app(repo.path());
-    open_second_commit(&mut app);
+
+    let mut driver = new_driver(repo.path());
+    open_second_commit(&mut driver, &mut app);
     app.select(hunk_row_index(&app, "committed.txt"));
 
     app.open_help();
-    app.handle_key(key('a'));
+    driver.press(&mut app, key('a'));
 
     assert!(
         app.view().modal.is_none(),
@@ -721,11 +761,13 @@ fn reverse_from_the_dispatch_popup_asks_before_undoing() {
     run(repo.path(), &["commit", "-q", "-am", "third commit"]);
 
     let mut app = new_app(repo.path());
-    open_second_commit(&mut app);
+
+    let mut driver = new_driver(repo.path());
+    open_second_commit(&mut driver, &mut app);
     app.select(hunk_row_index(&app, "committed.txt"));
 
     app.open_help();
-    app.handle_key(key('v'));
+    driver.press(&mut app, key('v'));
 
     let prompt = confirm_prompt(&app);
     assert!(
@@ -763,10 +805,12 @@ fn applying_a_commit_that_added_an_executable_keeps_it_executable() {
     assert!(!script.exists(), "precondition: the script is gone");
 
     let mut app = new_app(repo.path());
-    open_second_commit(&mut app);
+
+    let mut driver = new_driver(repo.path());
+    open_second_commit(&mut driver, &mut app);
     app.select(hunk_row_index(&app, "run.sh"));
 
-    app.handle_key(key('a'));
+    driver.press(&mut app, key('a'));
 
     assert!(script.exists(), "`a` recreated the file");
     let mode = std::fs::symlink_metadata(&script)
@@ -800,10 +844,12 @@ fn applying_a_commit_that_added_a_symlink_keeps_it_a_symlink() {
     );
 
     let mut app = new_app(repo.path());
-    open_second_commit(&mut app);
+
+    let mut driver = new_driver(repo.path());
+    open_second_commit(&mut driver, &mut app);
     app.select(hunk_row_index(&app, "link"));
 
-    app.handle_key(key('a'));
+    driver.press(&mut app, key('a'));
 
     let meta = std::fs::symlink_metadata(&link).expect("`a` recreated the entry");
     assert!(
@@ -821,5 +867,74 @@ fn applying_a_commit_that_added_a_symlink_keeps_it_a_symlink() {
         std::path::Path::new("committed.txt"),
         "the link points at exactly the path the commit named, with no \
          trailing newline swallowed into it"
+    );
+}
+
+/// The same positional resolution, with `-s` turned on first (#107).
+///
+/// A stash buffer draws a diffstat under each of its three headings once
+/// `--stat` is on, which puts a `SectionHeader{DiffStat}` between a
+/// section's heading and its file rows. `apply_target` resolves which of
+/// the three sections a hunk belongs to positionally, through
+/// `Outline::enclosing_section_kind` - so a diffstat header standing
+/// between them made that walk answer `DiffStat` and the resolution fail,
+/// turning `a` into a silent refusal.
+///
+/// Probed against a real magit, which is unambiguous about the shape: a
+/// file row's parent there is the `commit` section, **not** the diffstat -
+/// the diffstat is the files' *sibling*, both children of the heading.
+///
+/// ```text
+///   2 | sec=diffstat  val=nil    | PARENT sec=commit   val=stash@{0}
+///   6 | sec=file      val=f.txt  | PARENT sec=commit   val=stash@{0}
+/// ```
+///
+/// The `--stat`-off twin above is the control: it passes throughout, so a
+/// failure here is the diffstat's presence and nothing about the fixture.
+#[test]
+fn apply_resolves_the_section_with_a_diffstat_in_the_way() {
+    let repo = init_repo();
+    std::fs::write(repo.path().join("committed.txt"), "staged-change\n").unwrap();
+    run(repo.path(), &["add", "committed.txt"]);
+    std::fs::write(
+        repo.path().join("committed.txt"),
+        "staged-change\nfurther-unstaged\n",
+    )
+    .unwrap();
+    run(repo.path(), &["stash", "push", "-m", "mixed", "-q"]);
+
+    let mut app = new_app(repo.path());
+
+    let mut driver = new_driver(repo.path());
+    open_stash(&mut app);
+
+    // `D` `-s` `g` - turn the diffstat on in the showing stash buffer.
+    app.open_diff_refresh();
+    driver.press(&mut app, key('-'));
+    driver.press(&mut app, key('s'));
+    driver.press(&mut app, key('g'));
+    assert!(
+        app.nodes().iter().any(|n| matches!(
+            n,
+            Node::SectionHeader {
+                kind: SectionKind::DiffStat,
+                ..
+            }
+        )),
+        "the setup has to have worked, or this passes for the wrong reason"
+    );
+
+    app.select(hunk_row_after(&app, SectionKind::Staged, "committed.txt"));
+    driver.press(&mut app, key('a'));
+
+    assert_eq!(
+        file_contents(repo.path()),
+        "staged-change\n",
+        "the Staged section's own hunk applied - the diffstat between the \
+         heading and the hunk must not shadow the section it sits in"
+    );
+    assert!(
+        matches!(app.view().status, wagit_view::StatusLine::Hints),
+        "and it was not a refusal or a failed `git apply` either"
     );
 }

@@ -29,7 +29,7 @@
 //! also moves you into it. That is why they hand back a path to re-open at
 //! rather than being plain jobs.
 
-use crate::transient::{Command, Options, Step, Switch, TransientAction};
+use crate::transient::{Command, Match, Options, Step, Switch, TransientAction};
 use wagit_domain::GitError;
 use wagit_domain::service::prelude::*;
 use wagit_domain::types::Worktree;
@@ -53,7 +53,7 @@ fn worktrees(service: &dyn GitService) -> Vec<Worktree> {
 
 /// `Z g`'s candidates: every worktree except the one we are standing in.
 /// Magit deletes `(magit-toplevel)` from the list for exactly this reason.
-fn visitable(service: &dyn GitService, _answers: &[String]) -> Vec<String> {
+fn visitable<C>(service: &dyn GitService, _ctx: &C, _answers: &[String]) -> Vec<String> {
     worktrees(service)
         .into_iter()
         .filter(|w| !w.is_current)
@@ -64,7 +64,7 @@ fn visitable(service: &dyn GitService, _answers: &[String]) -> Vec<String> {
 /// `Z m`/`Z k`'s candidates: every worktree except the main one, which
 /// magit refuses outright - moving or deleting it would take the shared
 /// `.git` directory with it.
-fn linked_only(service: &dyn GitService, _answers: &[String]) -> Vec<String> {
+fn linked_only<C>(service: &dyn GitService, _ctx: &C, _answers: &[String]) -> Vec<String> {
     worktrees(service)
         .into_iter()
         .filter(|w| !w.is_main)
@@ -72,7 +72,7 @@ fn linked_only(service: &dyn GitService, _answers: &[String]) -> Vec<String> {
         .collect()
 }
 
-fn branch_or_commit(service: &dyn GitService, _answers: &[String]) -> Vec<String> {
+fn branch_or_commit<C>(service: &dyn GitService, _ctx: &C, _answers: &[String]) -> Vec<String> {
     wagit_domain::branch::checkout_candidates(service)
 }
 
@@ -106,28 +106,32 @@ fn sibling_default(service: &dyn GitService, branch: &str) -> String {
 /// The directory prefill for both create rows. In each the ref the
 /// worktree is named after is answer 0 - `Z b` asks for a commit first,
 /// `Z c` for a branch first - so one function serves both.
-fn dir_for_answers(service: &dyn GitService, answers: &[String]) -> String {
+fn dir_for_answers<C>(service: &dyn GitService, _ctx: &C, answers: &[String]) -> String {
     sibling_default(service, answers.first().map(String::as_str).unwrap_or(""))
 }
 
 /// `Z b` asks for the commit first and the directory second, because the
 /// directory's default is computed *from* the commit - magit passes the
 /// branch into `magit-read-worktree-directory-function`.
-const CHECKOUT_STEPS: &[Step<dyn GitService>] = &[
+const CHECKOUT_STEPS: &[Step<dyn GitService, Ctx>] = &[
     Step {
+        require_match: Match::NonEmpty,
         prompt: "In new worktree; checkout (enter to confirm, esc to cancel):",
         items: Some(branch_or_commit),
         initial: None,
         prompt_for: None,
         answered_by: None,
+        answered_by_ctx: None,
         choices: None,
     },
     Step {
+        require_match: Match::Free,
         prompt: "Create worktree at (enter to confirm, esc to cancel):",
         items: None,
         initial: Some(dir_for_answers),
         prompt_for: None,
         answered_by: None,
+        answered_by_ctx: None,
         choices: None,
     },
 ];
@@ -135,67 +139,81 @@ const CHECKOUT_STEPS: &[Step<dyn GitService>] = &[
 /// `Z c` asks branch, then start-point, then directory - magit's
 /// `magit-branch-read-args` is the first two, and the directory follows for
 /// the same reason as `Z b`.
-const BRANCH_STEPS: &[Step<dyn GitService>] = &[
+const BRANCH_STEPS: &[Step<dyn GitService, Ctx>] = &[
     Step {
+        require_match: Match::Free,
         prompt: "In new worktree; checkout new branch (enter to confirm, esc to cancel):",
         items: None,
         initial: None,
         prompt_for: None,
         answered_by: None,
+        answered_by_ctx: None,
         choices: None,
     },
     Step {
+        require_match: Match::NonEmpty,
         prompt: "Starting at (enter to confirm, esc to cancel):",
         items: Some(branch_or_commit),
         initial: None,
         prompt_for: None,
         answered_by: None,
+        answered_by_ctx: None,
         choices: None,
     },
     Step {
+        require_match: Match::Free,
         prompt: "Create worktree at (enter to confirm, esc to cancel):",
         items: None,
         initial: Some(dir_for_answers),
         prompt_for: None,
         answered_by: None,
+        answered_by_ctx: None,
         choices: None,
     },
 ];
 
-const MOVE_STEPS: &[Step<dyn GitService>] = &[
+const MOVE_STEPS: &[Step<dyn GitService, Ctx>] = &[
     Step {
+        require_match: Match::Exact,
         prompt: "Move worktree (enter to confirm, esc to cancel):",
         items: Some(linked_only),
         initial: None,
         prompt_for: None,
         answered_by: None,
+        answered_by_ctx: None,
         choices: None,
     },
     Step {
+        require_match: Match::Free,
         prompt: "Move worktree to (enter to confirm, esc to cancel):",
         items: None,
         initial: None,
         prompt_for: None,
         answered_by: None,
+        answered_by_ctx: None,
         choices: None,
     },
 ];
 
-const DELETE_STEPS: &[Step<dyn GitService>] = &[Step {
+const DELETE_STEPS: &[Step<dyn GitService, Ctx>] = &[Step {
+    require_match: Match::Exact,
     prompt: "Delete worktree (enter to confirm, esc to cancel):",
     items: Some(linked_only),
     initial: None,
     prompt_for: None,
     answered_by: None,
+    answered_by_ctx: None,
     choices: None,
 }];
 
-const VISIT_STEPS: &[Step<dyn GitService>] = &[Step {
+const VISIT_STEPS: &[Step<dyn GitService, Ctx>] = &[Step {
+    require_match: Match::Exact,
     prompt: "Show status for worktree (enter to confirm, esc to cancel):",
     items: Some(visitable),
     initial: None,
     prompt_for: None,
     answered_by: None,
+    answered_by_ctx: None,
     choices: None,
 }];
 

@@ -53,28 +53,60 @@ fn section_title(section: Section) -> &'static str {
 /// `'unstaged`/`'staged` outright; `magit-reverse` refuses only
 /// `'unstaged`/`'untracked` (a `Plain` subject never carries untracked
 /// rows - that is the stash buffer's own section), so `'staged` allows a
-/// reverse but not an apply. `DiffQuery::CommitFiles` has no literal Magit
-/// counterpart of its own - `d t` opens `magit-stash-mode` there, which is
-/// unconditionally `'committed` the same first-clause way revision/stash
-/// buffers are - so it is grouped with `Worktree`/`Range` rather than
-/// given a fabricated type: all three are a diff against some other
-/// commit, never the index.
+/// reverse but not an apply.
+///
+/// `d t` used to have a `CommitFiles` variant listed here; it builds
+/// `DiffQuery::Stash` now (#108), which is not a `Plain` subject at all
+/// and so never reaches this function - a stash buffer is unconditionally
+/// `'committed` by `magit-diff-type`'s first clause.
 fn plain_diff_allows(query: &crate::diff_buffer::DiffQuery, op: ApplyOp) -> bool {
     use crate::diff_buffer::DiffQuery;
     match query {
         DiffQuery::Unstaged | DiffQuery::SnapshotUnstaged => false,
         DiffQuery::Staged | DiffQuery::SnapshotStaged => op == ApplyOp::Reverse,
-        DiffQuery::Worktree | DiffQuery::Range { .. } | DiffQuery::CommitFiles { .. } => true,
-        DiffQuery::Revision(_) | DiffQuery::Stash(_) => {
-            unreachable!("a Plain subject's query is never Revision or Stash")
+        DiffQuery::Worktree { .. } | DiffQuery::Range { .. } => true,
+        // `d p` is `'undefined`, which `magit-diff-type` returns for a
+        // `--no-index` typearg and which *neither* `magit-apply` nor
+        // `magit-reverse` refuses - they name `'unstaged`/`'staged` and
+        // `'unstaged`/`'untracked` respectively. So magit lets the press
+        // through and `git apply` is what objects, the patch naming two
+        // absolute paths that are no repository's. Reproduced as magit has
+        // it rather than refused earlier: the refusal is git's to make.
+        DiffQuery::NoIndex { .. } => true,
+        DiffQuery::Revision(_) | DiffQuery::Stash(_) | DiffQuery::MergePreview { .. } => {
+            unreachable!("a Plain subject's query is never Revision, Stash or MergePreview")
         }
     }
 }
 
 use super::context::{ActionTarget, ContextProvider, Section};
+
+/// `magit-diff-dwim`'s commit arm: `magit-diff-range "<v>^..<v>"`.
+///
+/// A **root commit** has no `^`, and magit refuses rather than opening
+/// anything: `magit-commit-oid` signals `"<rev> cannot be dereferenced as
+/// a commit"` before the buffer is created (checked live). Without the
+/// guard gix's own message reaches the status row, crates.io path and all.
+fn commit_range(
+    service: &dyn wagit_domain::service::GitService,
+    sha: &str,
+) -> Result<crate::diff_buffer::DiffQuery, GitError> {
+    let parent = format!("{sha}^");
+    if !service.rev_verify(&parent) {
+        return Err(GitError::Refused(format!(
+            "{parent} cannot be dereferenced as a commit"
+        )));
+    }
+    Ok(crate::diff_buffer::DiffQuery::Range {
+        spec: format!("{sha}^..{sha}"),
+        from: parent,
+        to: sha.to_string(),
+    })
+}
+
 use super::{App, Buffer};
 use crate::focus::{ActionId, Focus};
-use crate::modal::PendingAction;
+use crate::modal::{Modal, PendingAction};
 use wagit_domain::merge::{Keep, Side};
 use wagit_domain::types::Hunk;
 use wagit_view::node::{LineKind, Node};
@@ -106,38 +138,466 @@ enum ApplyTarget {
     },
 }
 
+/// `magit-remote-prune-refspecs`' all-stale prompt, rendered as
+/// `magit-read-char-case` renders it: the clause labels joined with
+/// commas, the last one behind "or".
+///
+/// **The labels and the keys disagree, and that is magit's own.** Its
+/// clauses are `?s`, `?r` and `?a` while the first one *reads*
+/// `[d]efault` - so the key that replaces the refspecs is `s`, and
+/// pressing the advertised `d` does nothing. Reproduced rather than
+/// quietly fixed: a wagit that answered `d` would be a different program
+/// from the one this is a port of.
+fn all_stale_prompt(remote: &str) -> String {
+    format!(
+        "All of {remote}'s refspecs are stale.  \
+         replace with [d]efault refspec, [r]emove remote, or [a]abort"
+    )
+}
+
+/// The ordinary prune's one confirmation, in magit's own two shapes: a
+/// single stale refspec names itself, several are counted.
+///
+/// `None` where `magit-confirm` asks nothing at all - a lone stale refspec
+/// with no tracking refs left, which reaches its `user-error` instead.
+fn prune_refspecs_prompt(stale: &[wagit_domain::refspec::Stale]) -> Option<String> {
+    match stale {
+        [] => None,
+        [one] => match one.tracking.as_slice() {
+            [] => None,
+            [branch] => Some(format!(
+                "Prune stale refspec {} and branch {branch}? (y or n)",
+                one.refspec
+            )),
+            many => Some(format!(
+                "Prune stale refspec {} and {} branches? (y or n)",
+                one.refspec,
+                many.len()
+            )),
+        },
+        many => Some(format!(
+            "Prune {} stale refspecs and {} branches? (y or n)",
+            many.len(),
+            many.iter().map(|entry| entry.tracking.len()).sum::<usize>()
+        )),
+    }
+}
+
+/// `magit-tag-prune`'s two confirmations, whose wording it passes as a
+/// singular/plural pair: `"Delete %s locally"` beside `"Delete %d tags
+/// locally"`. `None` for an empty list, which magit's `magit-confirm`
+/// leaves unasked and answers no.
+///
+/// Magit lists the tags above the plural question (`magit-confirm` joins
+/// them with newlines); wagit's confirmation is one line, so it counts
+/// them the way its own multi-file discard does.
+fn prune_prompt(tags: &[String], where_: &str) -> Option<String> {
+    match tags {
+        [] => None,
+        [tag] => Some(format!("Delete {tag} {where_}? (y or n)")),
+        many => Some(format!("Delete {} tags {where_}? (y or n)", many.len())),
+    }
+}
+
 impl App {
     /// `l`: recent commit history regardless of push state, unlike the
     /// outline's own Recent-commits/Unmerged-into-upstream section, which
     /// switches to unpushed-only once you're ahead - same idea as magit's
     /// separate `l` log view, decoupled from the status buffer's summary.
     pub fn open_log(&mut self) -> Result<(), GitError> {
-        self.open_log_with(wagit_domain::types::LogArgs::default())
+        // `l` is `magit-log-setup-buffer`, which re-runs the mode.
+        self.open_log_with(wagit_domain::types::LogArgs::default(), false)
+    }
+
+    /// Opens `magit-log-select`'s buffer: a log you navigate and pick a
+    /// commit from, on behalf of the row named by `tag` (#121).
+    ///
+    /// **The arguments are `LogArgs::default()`, and that is read rather
+    /// than inherited.** `magit-log-select-mode` carries its own
+    /// `magit-log-default-arguments`, probed as `("--graph" "-n256"
+    /// "--decorate")` - byte-identical to `magit-log-mode`'s, but its own
+    /// property. Reusing the `l` buffer's live arguments would be wrong on
+    /// both counts: they are a different buffer's, and that buffer may
+    /// never have been opened.
+    ///
+    /// Magit reads `(or branch (magit-get-current-branch) "HEAD")` for the
+    /// revisions; every wagit caller passes no branch, so this is the
+    /// current branch's log - which is what `LogArgs::default()` already
+    /// reads.
+    pub(crate) fn open_log_select(
+        &mut self,
+        tag: u8,
+        msg: Option<&str>,
+        options: crate::transient::Options,
+        initial: Option<&str>,
+    ) -> Result<(), GitError> {
+        let args = wagit_domain::types::LogArgs::default();
+        let entries = self.service.log_entries(&args, false)?;
+        let subject = crate::log_buffer::header_line_sentence(&args, &self.snapshot.branch.name);
+        // Where point starts - `magit-log-select`'s own two rules, the
+        // commit the popup was opened on or a walk forward over
+        // autosquash commits. See `log_buffer::initial_row`.
+        let row = crate::log_buffer::initial_row(&entries, initial);
+        let mut log = crate::log_buffer::LogBuffer::open(entries, args, subject);
+        // After `open`, which selects row 0 and would otherwise win.
+        log.outline.select(row);
+        let usage = crate::log_buffer::usage_message(msg);
+        // Where `q` and a finished pick come back to. `r` is bound
+        // globally, so a selection can be opened from the log buffer as
+        // easily as from status, and `magit-mode-bury-buffer` restores the
+        // previous buffer rather than a fixed one.
+        let return_to = self.active;
+        self.log_select = Some(crate::log_buffer::LogSelectBuffer::open(
+            log, tag, usage, options, return_to,
+        ));
+        self.active = crate::app::Buffer::LogSelect;
+        Ok(())
+    }
+
+    /// `magit-read-unmerged-file` then `git mergetool --gui`, the read
+    /// both routes to `! m` share (#155).
+    ///
+    /// A prompt rather than the row's own step, because the row now has
+    /// to decide between this and the settings group first - and that
+    /// decision is the handler's, not the engine's.
+    pub(crate) fn read_file_then_mergetool(
+        &mut self,
+        tool: Option<String>,
+    ) -> Result<(), GitError> {
+        self.modal = Some(crate::modal::Modal::prompt(
+            self.service.as_ref(),
+            crate::run_actions::RESOLVE_STEPS,
+            crate::dispatch_actions::MERGETOOL_FILE,
+            crate::modal::PromptCtx::MergetoolTool(tool),
+        ));
+        Ok(())
+    }
+
+    /// `magit-log-select-pick`: take the commit at point and act on it.
+    ///
+    /// **Buries before it acts**, which is magit's order -
+    /// `(magit-mode-bury-buffer 'kill)` and only then `(funcall fun rev)`.
+    /// It matters: the row this hands to may open a confirmation of its
+    /// own, and that must land over the buffer it returns to rather than
+    /// over the selection it has finished with.
+    ///
+    /// A row that is not a commit picks nothing rather than guessing -
+    /// `magit-commit-at-point` is nil on a graph-only line, and magit's
+    /// pick then calls its function with nil.
+    pub fn log_select_pick(&mut self) -> Result<(), GitError> {
+        // Bound globally because wagit's keymap has one table, so the
+        // buffer gate is here - the shape `j`'s status-only jump already
+        // uses. Magit needs no equivalent: these keys live in
+        // `magit-log-select-mode-map` and do not exist elsewhere.
+        if self.active != crate::app::Buffer::LogSelect {
+            return Ok(());
+        }
+        let Some(wagit_view::Node::Commit { sha, .. }) = self.focused_node() else {
+            return Ok(());
+        };
+        let commit = sha.clone();
+        let (tag, options) = {
+            let select = self.log_select();
+            (select.tag, select.options.clone())
+        };
+        let return_to = self.log_select().return_to;
+        self.log_select = None;
+        self.active = return_to;
+        self.dispatch_picked_commit(tag, commit, options)
     }
 
     /// The log buffer, read with `args` - magit's switches are the buffer's
     /// arguments, so `l` and `L` differ only in where the arguments come
     /// from (the popup's defaults, or the buffer's own).
-    pub fn open_log_with(&mut self, args: wagit_domain::types::LogArgs) -> Result<(), GitError> {
-        let entries = self.service.log_entries(&args)?;
-        let subject = format!("Commits in {}", self.snapshot.branch.name);
+    ///
+    /// `keep_shortstat` is which magit call this is standing in for, and
+    /// the two really do differ. `magit-log` goes through
+    /// `magit-setup-buffer-internal`, which **reuses** the log buffer and
+    /// re-runs its major mode - and `define-derived-mode` begins with
+    /// `kill-all-local-variables`, so every buffer-local that is not
+    /// marked `permanent-local` is wiped. `magit-log-refresh`'s own `g`
+    /// instead assigns `magit-buffer-log-args` and calls `magit-refresh`,
+    /// which re-runs no mode and wipes nothing. So `l` resets the
+    /// shortstat margin and `L g` keeps it.
+    ///
+    /// The other three margin fields are on the *other* side of that line
+    /// and survive both, because `magit--right-margin-config` - which
+    /// `magit-toggle-margin`, `magit-cycle-margin-style` and
+    /// `magit-toggle-margin-details` all mutate - carries
+    /// `(put ... 'permanent-local t)` (magit-margin.el:57), where
+    /// `magit-log-margin-show-shortstat` (magit-log.el:1670) does not.
+    /// That asymmetry is invisible in a layout dump and is the reason
+    /// this is a parameter rather than one uniform carry-over.
+    pub fn open_log_with(
+        &mut self,
+        args: wagit_domain::types::LogArgs,
+        keep_shortstat: bool,
+    ) -> Result<(), GitError> {
+        let shortstat = keep_shortstat && self.log.as_ref().is_some_and(|log| log.margin_shortstat);
+        let entries = self.service.log_entries(&args, shortstat)?;
+        let subject = crate::log_buffer::header_line_sentence(&args, &self.snapshot.branch.name);
         // Magit's margin settings are buffer-local and survive a refresh,
         // so re-reading must not quietly put the margin back.
         // Only carry them over from a buffer that exists; a first `l`
         // takes `open`'s own defaults, which are the same values
         // `LogBuffer::empty` used to hand over here.
-        let previous = self
-            .log
-            .as_ref()
-            .map(|log| (log.margin_visible, log.margin_details));
+        let previous = self.log.as_ref().map(|log| log.margin);
         let mut log = crate::log_buffer::LogBuffer::open(entries, args, subject);
-        if let Some((visible, details)) = previous {
-            log.margin_visible = visible;
-            log.margin_details = details;
-        }
+        // Through the same `carry_margin` the other four buffers use, so
+        // `permanent-local` has one expression rather than five. Carrying
+        // the whole of `magit--right-margin-config` as one value is the
+        // point of holding it as one: none of the three can be forgotten
+        // here individually, and the style *was* forgotten until the
+        // shortstat margin landed.
+        Self::carry_margin(previous, &mut log.margin);
+        log.margin_shortstat = shortstat;
         self.log = Some(log);
         self.active = Buffer::Log;
         Ok(())
+    }
+
+    /// `-`, `+` and `=` - `magit-log-set-commit-limit` (magit-log.el:916),
+    /// which rewrites the *showing* buffer's `-n` and refreshes, whichever
+    /// of magit's four buffers that is.
+    ///
+    /// **All three keys are bound in `magit-log-mode-map` rather than in
+    /// the shared parent - but `magit-log-mode-map` is itself a
+    /// **parent**, and #158 asked only what it descends *from*, stopping
+    /// one level short.** `magit-log-select-mode-map` (magit-log.el:1756)
+    /// and `magit-reflog-mode-map` (magit-reflog.el:133) both carry
+    /// `:parent magit-log-mode-map` and `undefined` only their own `C-c`
+    /// chords; `magit-stashes-mode` derives from the reflog, inheriting
+    /// them a third time. So magit has these live in **four** buffers;
+    /// this reaches three of them (#165) - see below for the fourth.
+    ///
+    /// **The stashes buffer is a recorded divergence, not an oversight,
+    /// and it is the one case in the family where implementing the key
+    /// would be indistinguishable from leaving it unbound.**
+    /// `magit-stashes-refresh-buffer` (magit-stash.el:558) reads
+    /// `(reflog magit-buffer-refname)` with **no `-n` anywhere in the
+    /// call** - unlike the reflog buffer's own refresh, it never consults
+    /// `magit-buffer-log-args` at all, so pressing `+`/`-`/`=` there
+    /// mutates a buffer-local variable that is never read back. A real
+    /// Magit's stashes list is therefore unbounded regardless of these
+    /// keys, and wagit's `StashesBuffer` already reads every stash
+    /// unconditionally - so there is nothing to widen, and adding a limit
+    /// field with no reader would be exactly the "approximately right"
+    /// shape the standing parity rule forbids. This doc used to claim
+    /// otherwise ("the other three would each need a mutable limit of
+    /// their own") - checking the actual git invocation, not just the
+    /// keymap, is what corrected it.
+    ///
+    /// **`keep_shortstat` on the log buffer's own path is true** because
+    /// magit ends this with `(magit-refresh)` - `L g`'s call, which
+    /// re-runs no major mode - and not with `magit-log-setup-buffer`,
+    /// which does and would wipe `magit-log-margin-show-shortstat` along
+    /// with it. The reflog and log-select buffers have no such margin
+    /// state riding on a similar asymmetry, so their own re-reads
+    /// (`refresh_buffer`) need no equivalent flag.
+    pub fn set_commit_limit(
+        &mut self,
+        change: wagit_domain::log::LimitChange,
+    ) -> Result<(), GitError> {
+        use wagit_domain::log::commit_limit_after;
+        match self.active {
+            Buffer::Log => {
+                let mut args = self.log().args.clone();
+                args.limit = commit_limit_after(args.limit, change);
+                self.open_log_with(args, true)
+            }
+            Buffer::Reflog => {
+                self.reflog_mut().limit = commit_limit_after(self.reflog().limit, change);
+                self.refresh_buffer(Buffer::Reflog)
+            }
+            // The candidates a rebase's `k`/`m`/`w`/`select other` is
+            // choosing among - re-reading them must not disturb the
+            // pending pick, which lives on `tag`/`usage`/`options`/
+            // `return_to` rather than on `log`, so `refresh_buffer`
+            // leaving those untouched is exactly right.
+            Buffer::LogSelect => {
+                let mut args = self.log_select().log.args.clone();
+                args.limit = commit_limit_after(args.limit, change);
+                self.log_select_mut().log.args = args;
+                self.refresh_buffer(Buffer::LogSelect)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// `M P`, `magit-remote-prune-refspecs`: drop the fetch refspecs that
+    /// no longer match anything on the remote, and the tracking refs that
+    /// existed only because of them.
+    ///
+    /// Three outcomes, and magit picks between them rather than asking one
+    /// question three ways - see `wagit_domain::refspec::Plan`.
+    pub(crate) fn begin_prune_refspecs(&mut self, remote: String) -> Result<(), GitError> {
+        let variable = format!("remote.{remote}.fetch");
+        let refspecs = self.service.config_get_all(&variable);
+        // The network read, which is why this is not done while the picker
+        // is still open.
+        let remote_refs = self.service.remote_refs(&remote)?;
+        let tracking = self.service.remote_tracking_refs(&remote)?;
+        match wagit_domain::refspec::plan(&refspecs, &remote_refs, &tracking) {
+            wagit_domain::refspec::Plan::Nothing => {
+                // Magit's `message`, `%S` and all - which is why the
+                // remote is quoted.
+                self.status = crate::app::Status::Message(format!(
+                    "No stale refspecs for remote \"{remote}\""
+                ));
+                Ok(())
+            }
+            wagit_domain::refspec::Plan::AllStale => {
+                self.pending_prune_refspecs = Some((remote.clone(), Vec::new()));
+                self.modal = Some(crate::modal::Modal::choose_tagged(
+                    all_stale_prompt(&remote),
+                    vec![
+                        ('s', crate::dispatch_actions::PRUNE_REFSPECS_DEFAULT),
+                        ('r', crate::dispatch_actions::PRUNE_REFSPECS_REMOVE),
+                        ('a', crate::dispatch_actions::PRUNE_REFSPECS_ABORT),
+                    ],
+                ));
+                Ok(())
+            }
+            wagit_domain::refspec::Plan::Prune(stale) => {
+                let Some(prompt) = prune_refspecs_prompt(&stale) else {
+                    // One stale refspec whose tracking refs are already
+                    // gone. `magit-confirm` asks nothing when its item
+                    // list is empty and - with no `noabort` here, unlike
+                    // `magit-tag-prune`'s two questions - raises
+                    // `user-error`, so the command ends without touching
+                    // the config.
+                    self.status = crate::app::Status::Error("Abort".to_string());
+                    return Ok(());
+                };
+                self.pending_prune_refspecs = Some((remote, stale));
+                self.modal = Some(crate::modal::Modal::choose_tagged(
+                    prompt,
+                    vec![('y', crate::dispatch_actions::PRUNE_REFSPECS_CONFIRMED)],
+                ));
+                Ok(())
+            }
+        }
+    }
+
+    /// The confirmed prune, and the two ways out of the all-stale prompt.
+    pub(crate) fn finish_prune_refspecs(&mut self, tag: u8) -> Result<(), GitError> {
+        self.modal = None;
+        let Some((remote, stale)) = self.pending_prune_refspecs.take() else {
+            return Ok(());
+        };
+        match tag {
+            crate::dispatch_actions::PRUNE_REFSPECS_CONFIRMED => {
+                wagit_domain::refspec::prune(self.service.as_ref(), &remote, &stale)?;
+            }
+            crate::dispatch_actions::PRUNE_REFSPECS_DEFAULT => {
+                wagit_domain::refspec::restore_default_refspec(self.service.as_ref(), &remote)?;
+            }
+            crate::dispatch_actions::PRUNE_REFSPECS_REMOVE => {
+                wagit_domain::refspec::remove_remote(self.service.as_ref(), &remote)?;
+            }
+            // `[a]abort`, which magit spells `user-error`.
+            _ => {
+                self.status = crate::app::Status::Error("Abort".to_string());
+                return Ok(());
+            }
+        }
+        self.refresh()
+    }
+
+    /// `t p`, `magit-tag-prune`: compare the local tags against a
+    /// remote's, then offer each difference for deletion *separately*.
+    ///
+    /// Both questions carry magit's `'noabort`, so declining one still
+    /// asks the other - which is why this is a small state machine over
+    /// `pending_tag_prune` rather than one confirmation.
+    pub(crate) fn begin_tag_prune(&mut self, remote: String) -> Result<(), GitError> {
+        let local = self.service.list_tags()?;
+        let remote_tags = self.service.remote_tags(&remote)?;
+        let plan = wagit_domain::tag::prune_plan(&local, &remote_tags);
+        if plan.is_empty() {
+            // Magit's own `message`, and the whole of what it does here.
+            self.status =
+                crate::app::Status::Message("Same tags exist locally and remotely".to_string());
+            return Ok(());
+        }
+        self.pending_tag_prune = Some((remote, plan));
+        self.ask_tag_prune_local();
+        Ok(())
+    }
+
+    /// The first question, or straight past it when the remote has every
+    /// local tag: `magit-confirm` with an empty list asks nothing and
+    /// answers no.
+    fn ask_tag_prune_local(&mut self) {
+        let Some((_, plan)) = self.pending_tag_prune.as_ref() else {
+            return;
+        };
+        let Some(prompt) = prune_prompt(&plan.local_only, "locally") else {
+            return self.ask_tag_prune_remote();
+        };
+        self.modal = Some(crate::modal::Modal::choose_tagged(
+            prompt,
+            vec![
+                ('y', crate::dispatch_actions::PRUNE_TAGS_LOCAL_YES),
+                ('n', crate::dispatch_actions::PRUNE_TAGS_LOCAL_NO),
+            ],
+        ));
+    }
+
+    /// The second question, and then the writes.
+    pub(crate) fn ask_tag_prune_remote(&mut self) {
+        let Some((_, plan)) = self.pending_tag_prune.as_ref() else {
+            return;
+        };
+        let Some(prompt) = prune_prompt(&plan.remote_only, "from remote") else {
+            self.modal = None;
+            return;
+        };
+        self.modal = Some(crate::modal::Modal::choose_tagged(
+            prompt,
+            vec![
+                ('y', crate::dispatch_actions::PRUNE_TAGS_REMOTE_YES),
+                ('n', crate::dispatch_actions::PRUNE_TAGS_REMOTE_NO),
+            ],
+        ));
+    }
+
+    /// Runs whatever survived the two questions. Nothing at all if both
+    /// were declined, which is magit's own outcome: it clears each list
+    /// and then guards both calls on being non-empty.
+    pub(crate) fn run_tag_prune(&mut self) -> Result<(), GitError> {
+        self.modal = None;
+        let Some((remote, plan)) = self.pending_tag_prune.take() else {
+            return Ok(());
+        };
+        if plan.is_empty() {
+            return Ok(());
+        }
+        wagit_domain::tag::prune(self.service.as_ref(), &remote, &plan)?;
+        self.refresh()
+    }
+
+    /// `t r`'s write half: the tag, and then the refs buffer.
+    ///
+    /// Opening that buffer is not a flourish - `magit-tag-release` sets a
+    /// process sentinel that runs `magit-refs-setup-buffer "HEAD"` once
+    /// `git tag` exits, so a release lands you looking at the refs.
+    /// Lightweight: `magit-tag-release` passes only its own `-f`, never
+    /// the create row's `--annotate`/`--sign`, so there is nothing here to
+    /// ask the user for. `HEAD` because that is what the command tags.
+    pub(crate) fn create_release_tag(&mut self, name: &str, force: bool) -> Result<(), GitError> {
+        self.service
+            .create_tag(&wagit_domain::service::TagOptions {
+                name,
+                rev: "HEAD",
+                force,
+                edit: false,
+                annotate: false,
+                sign: false,
+                local_user: None,
+            })?;
+        self.refresh()?;
+        self.open_refs_buffer("HEAD".to_string(), Default::default())
     }
 
     /// "What's at point" is asked of whichever buffer is showing. Nothing
@@ -146,7 +606,12 @@ impl App {
     /// decline on their own - which is magit's behaviour there too.
     pub(super) fn context(&self) -> ContextProvider<'_> {
         let outline = self.active_outline();
-        ContextProvider::new(outline.nodes(), outline.selected(), &self.snapshot)
+        ContextProvider::new(
+            outline.nodes(),
+            outline.selected(),
+            &self.snapshot,
+            outline.region_rows(),
+        )
     }
 
     /// Magit's `S`: stage every *tracked* modification. Untracked files are
@@ -173,7 +638,45 @@ impl App {
         self.refresh()
     }
 
+    /// The file rows a region covers, each with **its own** section, or
+    /// `None` when there is no region at all - which is what makes every
+    /// command fall through to the row at point, as magit's do (#127).
+    ///
+    /// Replaces #125's `App::region_file_paths`; why that had to go is
+    /// recorded on `ContextProvider::action_targets` and not repeated
+    /// here. A review of this change found the reason written in both
+    /// places and the two halves reading as though they disagreed.
+    fn region_files(&self) -> Option<Vec<(String, Section)>> {
+        if self.active_outline().region_rows().is_empty() {
+            return None;
+        }
+        Some(
+            self.context()
+                .action_targets()
+                .into_iter()
+                .filter_map(|target| match target {
+                    ActionTarget::File { path, section } => Some((path, section)),
+                    _ => None,
+                })
+                .collect(),
+        )
+    }
+
     pub fn stage(&mut self) -> Result<(), GitError> {
+        // A region of file rows stages every one of them in **one**
+        // invocation, which is magit's own shape - measured with its git
+        // calls trapped: `("add" "-u" ("--" "a.txt" "b.txt" "c.txt"))`,
+        // not one call per file (#125).
+        if let Some(files) = self.region_files()
+            && !files.is_empty()
+            && files
+                .iter()
+                .all(|(_, section)| matches!(section, Section::Untracked | Section::Unstaged))
+        {
+            let paths: Vec<&str> = files.iter().map(|(path, _)| path.as_str()).collect();
+            self.service.stage_files(&paths)?;
+            return self.refresh();
+        }
         match self.context().action_target() {
             // Magit's `s` on a section header stages everything in it.
             Some(ActionTarget::Section {
@@ -210,6 +713,19 @@ impl App {
     }
 
     pub fn unstage(&mut self) -> Result<(), GitError> {
+        // The mirror of `stage`'s region arm - magit runs
+        // `("reset" "HEAD" "--" ("d.txt" "e.txt"))`, one call carrying
+        // every path (#125).
+        if let Some(files) = self.region_files()
+            && !files.is_empty()
+            && files
+                .iter()
+                .all(|(_, section)| matches!(section, Section::Staged))
+        {
+            let paths: Vec<&str> = files.iter().map(|(path, _)| path.as_str()).collect();
+            self.service.unstage_files(&paths)?;
+            return self.refresh();
+        }
         match self.context().action_target() {
             Some(ActionTarget::Section {
                 section: Section::Staged,
@@ -243,16 +759,54 @@ impl App {
         }
     }
 
-    /// `K`, `magit-file-untrack`. Never confirms - real Magit only does
-    /// via `magit-confirm-files` on a *region* selecting several files,
-    /// which wagit has no equivalent of (no multi-select cursor); its
-    /// single-file read has no confirmation step at all.
+    /// `K`, `magit-file-untrack` - `git rm --cached` on the file at point,
+    /// or on **every file a region covers** (#128).
+    ///
+    /// magit's own two branches (magit-files.el:637) fall out of one
+    /// `match` because `current_files_to_untrack` already carries the
+    /// fallback: with no region it answers for the row at point, and
+    /// being all-or-nothing (#127) it answers *nothing* for a region
+    /// reaching a row `K` declines - an Untracked one, or a hunk. So
+    ///
+    /// - `[]` is "no file here, or a region containing something that is
+    ///   not one" - magit's reader offers no such candidate either;
+    /// - `[one]` is `magit-read-tracked-file`'s branch, which confirms
+    ///   nothing;
+    /// - `many` is `magit-confirm-files`, one question for the set.
+    ///
+    /// There is no `[one]`-from-a-region case to worry about:
+    /// `Outline::region` refuses a one-row region outright, which is
+    /// magit's MULTIPLE argument.
+    ///
+    /// The prefix argument is read here, where the row runs, as magit's
+    /// `interactive` spec reads `current-prefix-arg`. No `PromptCtx`: the
+    /// single-file branch asks nothing so the flag is still armed, and the
+    /// region branch copies it onto the confirmation, which is answered
+    /// before the flag would be spent.
     pub fn untrack(&mut self) -> Result<(), GitError> {
-        let Some(path) = self.context().current_file_to_untrack() else {
-            return Ok(());
-        };
-        self.service.untrack_file(&path)?;
-        self.refresh()
+        let force = self.prefix_arg();
+        match self.context().current_files_to_untrack().as_slice() {
+            [] => Ok(()),
+            [one] => {
+                self.service.untrack_files(&[one.as_str()], force)?;
+                self.refresh()
+            }
+            many => {
+                let prompt = format!(
+                    "{}\n\nUntrack {} files? (y or n)",
+                    many.join("\n"),
+                    many.len()
+                );
+                self.modal = Some(Modal::confirm(
+                    prompt,
+                    PendingAction::UntrackFiles {
+                        paths: many.to_vec(),
+                        force,
+                    },
+                ));
+                Ok(())
+            }
+        }
     }
 
     /// `a`, `magit-apply` - applies the change at point to the worktree
@@ -347,6 +901,9 @@ impl App {
         // outline positional lookup, reused rather than a naive `find`.
         let entries: &[wagit_domain::types::FileEntry] = match &self.diff().subject {
             crate::diff_buffer::DiffSubject::Revision(detail) => &detail.diff,
+            // Nothing to apply or reverse: the merge has not happened, so
+            // there is no patch here that any tree would take.
+            crate::diff_buffer::DiffSubject::MergePreview { .. } => return None,
             crate::diff_buffer::DiffSubject::Stash { diff, .. } => {
                 match self
                     .active_outline()
@@ -564,25 +1121,167 @@ impl App {
         }
     }
 
-    /// RET on a commit row: toggles that commit's diff open inline right
-    /// under it (Magit's `RET`-on-a-log-entry behavior), fetching (and
-    /// caching) it on first visit - matches `status_screen.py`'s `visit`
-    /// handler and `show_commit_diff`/`hide`.
-    /// `RET`. Magit splits this from `TAB` because it has windows to put a
-    /// revision buffer in; with one pane the two collapse onto the same
-    /// "expand this commit's diff where it is" meaning.
-    /// `RET` on a commit: magit's `magit-show-commit`, which opens the
-    /// commit in full rather than expanding its diff where you stand.
-    /// `TAB` is what expands it in place, and the two used to do the same
-    /// thing here - in magit they never did.
+    /// `d d` - `magit-diff-dwim`'s resolver (`magit-diff--dwim`) folded
+    /// together with the `pcase` that turns its answer into a buffer.
+    ///
+    /// **`None` means magit's own `_` arm**: `(call-interactively
+    /// #'magit-diff-range)`, which *asks* rather than doing nothing.
+    ///
+    /// Deliberately not `visit`'s resolver, though the node kinds overlap:
+    /// on a commit this is `magit-diff-range "<v>^..<v>"` where `RET` is
+    /// `magit-show-commit`, so one row yields a range diff here and the
+    /// revision buffer there.
+    ///
+    /// **The buffer decides before the cursor does.** `magit-diff--dwim`
+    /// tests `magit-buffer-revision` and `magit-diff-mode` *above* its
+    /// section-case, so in a revision buffer every row answers with that
+    /// commit and in a plain diff buffer every row answers with the
+    /// buffer's own type - the cursor is not consulted at all. Skipping
+    /// that made `d d` ask for a range in three buffers where magit never
+    /// asks.
+    ///
+    /// **The section arms are `[* unstaged]`/`[* staged]`, which match any
+    /// section *inside* those** - a file row, a hunk, a diff line. So this
+    /// asks `enclosing_section` (positional) rather than
+    /// `section_to_visit`, which is `RET`'s header-only resolver gated on
+    /// `ActionId::VisitSection`. Borrowing that gate meant `d d` prompted
+    /// for a range on the commonest cursor position in the status buffer.
+    pub(crate) fn diff_dwim_query(
+        &self,
+    ) -> Result<Option<crate::diff_buffer::DiffQuery>, GitError> {
+        use crate::diff_buffer::DiffQuery;
+        use wagit_view::node::SectionKind;
+
+        // The region clause, which is `magit-diff--dwim`'s **first** and
+        // so precedes every buffer arm below (magit-diff.el:1342):
+        //
+        // ```elisp
+        // ([commits (magit-region-values '(commit branch) t)]
+        //  (deactivate-mark)
+        //  (concat (car (last commits)) ".." (car commits)))
+        // ```
+        //
+        // The endpoints, oldest first: a log lists newest at the top, so
+        // the region's *last* row is the base. That is the same order
+        // `A`/`V` read the region in (#129) - one answer to "what are the
+        // region's commits", not two.
+        //
+        // wagit does not reproduce the `(deactivate-mark)`: no wagit
+        // command drops the mark after acting (#125's model), and doing it
+        // here alone would make `d d` behave unlike `s`/`u`/`K`/`A`/`V`.
+        let region = self.context().region_revs();
+        if let (Some(first), Some(last)) = (region.first(), region.last()) {
+            return self.range_query(&format!("{last}..{first}")).map(Some);
+        }
+
+        // `magit-buffer-revision` and the `magit-diff-mode` arm, both of
+        // which precede the section-case.
+        //
+        // The buffer that answers is the one *showing*, which is why this
+        // asks `active` rather than whether a diff buffer exists at all:
+        // wagit parks one in `self.diff` when you leave it by any route
+        // but `q` (open the log from a diff, bury *that*, and the diff is
+        // still held), where magit's own test is on the current buffer's
+        // mode. `apply_target` gates on `active` for the same reason.
+        if self.active == Buffer::Diff {
+            let diff = self.diff();
+            return Ok(Some(match &diff.query {
+                DiffQuery::Revision(rev) => commit_range(self.service.as_ref(), rev)?,
+                // `magit-buffer-diff-type` is a property of which command
+                // opened the buffer, not of the range - the same mapping
+                // `plain_diff_allows` documents. `'committed` answers with
+                // the buffer's range; the other two answer with themselves.
+                DiffQuery::Unstaged | DiffQuery::SnapshotUnstaged => DiffQuery::Unstaged,
+                DiffQuery::Staged | DiffQuery::SnapshotStaged => DiffQuery::Staged,
+                DiffQuery::Stash(index) => DiffQuery::Stash(*index),
+                other => other.clone(),
+            }));
+        }
+
+        if let Some(sha) = self.context().current_commit() {
+            return commit_range(self.service.as_ref(), &sha).map(Some);
+        }
+        // `(stash . value)` dispatches to `magit-stash-show`, the same
+        // command `d t` runs - so both rows must produce the same buffer.
+        if let Some(index) = self.context().current_stash() {
+            return Ok(Some(DiffQuery::Stash(index)));
+        }
+        // The `unpushed`/`unpulled` arms, which diff the range the section
+        // carries: `(magit-diff--range-to-endpoints (oref it value))`.
+        // That rewrite is the separator swap - `..` for `...` and back -
+        // which `D r` (`magit-diff-switch-range-type`) already performs,
+        // so `Range::switched` serves both rather than being written out
+        // twice.
+        if let Some(value) = self.context().log_section_range() {
+            return self.range_query(&value.switched().text()).map(Some);
+        }
+        // The `branch` arm, whose cond is written out below in its own
+        // order. Reachable from the refs buffer alone: `RET` on a branch
+        // row is `magit-visit-ref` (`magit-branch-section-map` remaps it),
+        // so `d d` is the only key that arrives here, and magit's other
+        // `branch` section - the status buffer's `Head:` line - is drawn
+        // as a header rather than a row in wagit, so no cursor reaches it.
+        if let Some(at_point) = self.context().branch_at_point() {
+            let branch = &self.snapshot.branch;
+            // Magit's `(or current "HEAD")` for a detached head, which
+            // `branch.name` already spells that way.
+            let current = branch.name.clone();
+            return if at_point != current {
+                self.range_query(&format!("{current}...{at_point}"))
+                    .map(Some)
+            } else if let Some(upstream) = branch.upstream.as_deref() {
+                self.range_query(&format!("{upstream}...{current}"))
+                    .map(Some)
+            } else if wagit_domain::branch::anything_modified(self.service.as_ref())? {
+                // A bare revision, which `magit-diff-range` reads as the
+                // worktree against it rather than as `<rev>..HEAD`
+                // (checked live). The revision is the *current* branch
+                // here, so its tree is HEAD's and this is exactly the read
+                // `d w` makes.
+                Ok(Some(DiffQuery::Worktree { rev: None }))
+            } else {
+                commit_range(self.service.as_ref(), &current).map(Some)
+            };
+        }
+        Ok(match self.context().enclosing_section() {
+            Some(SectionKind::Unstaged) => Some(DiffQuery::Unstaged),
+            Some(SectionKind::Staged) => Some(DiffQuery::Staged),
+            _ => None,
+        })
+    }
+
     /// magit's `RET`, which dispatches on the section at point rather than
     /// meaning one thing.
     ///
     /// Only the rows whose magit binding wagit can reproduce *exactly* are
-    /// bound. A file or hunk is `magit-diff-visit-file`, which visits the
-    /// index or HEAD blob (visiting the worktree file is `C-j`, a different
-    /// command); the Recent-commits header is `magit-diff-dwim`, which has
-    /// no exact specification. Both stay inert rather than approximated.
+    /// bound. A file or hunk is `magit-diff-visit-file`, and it stays
+    /// inert - but **not for the reason recorded here until #114**, which
+    /// was that it visits a blob rather than the worktree file (`C-j`,
+    /// `magit-diff-visit-worktree-file`, is the one that visits the real
+    /// file). That is a difference wagit could model, and hosting an
+    /// editor stopped being a wall when the terminal became handable over.
+    ///
+    /// The wall is the **line**. Both commands "go to the location
+    /// corresponding to the location in the diff", and
+    /// `magit-diff-visit--offset` (magit-diff.el:2010) earns that phrase:
+    /// it runs a second `git diff` and walks its hunk headers to translate
+    /// the diff's line into the worktree's, so edits made since the diff
+    /// was rendered are "automatically accounted for". wagit can compute
+    /// that number. What it cannot do is *hand it to an editor*: there is
+    /// no portable convention (`hx file:N`, `vim +N file`, `code -g
+    /// file:N`), and git itself never passes one, so `$EDITOR` gives
+    /// wagit no ground to stand on.
+    ///
+    /// Opening at line 1 where magit opens at line 1400 is the
+    /// half-parity the standing rule exists to prevent - it reads as
+    /// magit's behaviour while silently differing. What would unblock it
+    /// is a configured editor-command template, which is configuration
+    /// wagit deliberately does not read (see the pull popup's own
+    /// refusal to invent a knob for the same purpose).
+    ///
+    /// The log sections' headers are `magit-diff-dwim` - not a second
+    /// binding but the whole command, which `magit-log-section-map` remaps
+    /// `magit-visit-thing` to - so they run the same resolver `d d` does.
     pub fn visit(&mut self) -> Result<(), GitError> {
         use crate::diff_buffer::DiffQuery;
         if let Some(sha) = self.context().current_commit() {
@@ -594,7 +1293,55 @@ impl App {
         if let Some(index) = self.context().stash_to_visit() {
             return self.open_diff_buffer(DiffQuery::Stash(index));
         }
-        if let Some(kind) = self.context().section_to_visit() {
+        // `magit-repolist-status` - the one `RET` here that opens no
+        // buffer over *this* repository but re-points the session at
+        // another one, through the same mechanism the worktree and clone
+        // visits use. The module's path is relative to the superproject,
+        // and `take_reopen`'s consumer opens what it is given directly.
+        if let Some(module) = self.context().module_to_visit() {
+            let root = std::path::PathBuf::from(self.service.worktree_root());
+            self.pending_reopen = Some(root.join(module));
+            return Ok(());
+        }
+        // **A stash buffer's headings are `commit` sections** (#107), so
+        // `RET` there is `magit-show-commit` on the rev that section is
+        // valued with - the same command a `Node::Commit` row runs above,
+        // reached from a row that merely looks like the status buffer's.
+        // `stash_section_rev` is where the three revs are named; see it
+        // for why `Staged` is `^2` rather than the heading's own name.
+        //
+        // Gated on the *query* rather than on the subject, so the rev-spec
+        // is built from the index the buffer was opened with rather than
+        // re-derived from what the read returned.
+        if self.active == Buffer::Diff
+            && let DiffQuery::Stash(index) = self.diff().query
+            && let Some(kind) = self.context().stash_section_to_visit()
+            && let Some(rev) = crate::diff_buffer::stash_section_rev(index, kind)
+        {
+            return self.open_diff_buffer(DiffQuery::Revision(rev));
+        }
+        // **Status buffer only, and the gate is load-bearing rather than
+        // tidiness.** `magit-insert-unstaged-changes`/`-staged-changes`
+        // run in the status buffer alone, so an `unstaged`/`staged`
+        // section exists nowhere else in magit. wagit draws headings with
+        // those kinds in a **stash** buffer too - and a stash buffer's
+        // are not the same sections at all: `magit-stash-insert-section`
+        // (magit-stash.el:642) wraps each block in `(magit-insert-section
+        // (commit rev) ...)` valued `stash@{0}`/`^2`/`^3`, and
+        // `magit-commit-section-map` remaps `magit-visit-thing` to
+        // `magit-show-commit`.
+        //
+        // Probed against a real magit, and the probe is what found this:
+        // ungated, `RET` on a stash's "Unstaged changes" ran a live
+        // `git diff` of the **working tree** from inside a frozen stash -
+        // wagit's own invention wearing magit's key, which is the
+        // half-parity the standing rule exists to prevent. What magit
+        // does there instead - open the stash ref as a revision - is a
+        // binding wagit has not got, and is filed as issue #107 rather
+        // than guessed.
+        if self.active == Buffer::Status
+            && let Some(kind) = self.context().section_to_visit()
+        {
             // A live read, not the snapshot: magit re-runs `git diff` for
             // these, so a change on disk since the last refresh shows up
             // here. The `d u`/`d s` popup rows deliberately do not - which
@@ -606,6 +1353,17 @@ impl App {
                 _ => return Ok(()),
             };
             return self.open_diff_buffer(query);
+        }
+        // A log section's header is the one place `RET` is remapped, and
+        // what it is remapped to is the whole `magit-diff-dwim` command -
+        // so the row decides whether dwim runs, and dwim itself decides
+        // what it answers. Asking the resolver for *every* remaining row
+        // instead would bind `RET` on a file inside `Unstaged`, which
+        // magit gives `magit-diff-visit-file` and wagit leaves inert.
+        if self.context().log_section_range().is_some() {
+            if let Some(query) = self.diff_dwim_query()? {
+                return self.open_diff_buffer(query);
+            }
         }
         Ok(())
     }

@@ -15,9 +15,14 @@ impl CommitOps for Repository {
                 all: options.all,
                 allow_empty: options.allow_empty,
                 reset_author: options.reset_author,
+                author: options.author,
+                reuse_message: options.reuse_message,
                 fixup: options.fixup,
                 squash: options.squash,
             },
         )
+    }
+    fn commit_authors(&self) -> Result<Vec<String>, GitError> {
+        crate::commands::commit_authors(self.workdir())
     }
 }

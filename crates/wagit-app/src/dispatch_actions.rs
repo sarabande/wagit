@@ -5,7 +5,7 @@
 //! the row names (Commit/Push/Stash/Log); everything else is a real Magit
 //! row wagit doesn't implement yet, greyed and inert.
 
-use crate::transient::{Command, TransientAction};
+use crate::transient::{Command, Match, Step, TransientAction};
 use wagit_domain::GitError;
 use wagit_domain::service::prelude::*;
 
@@ -43,8 +43,8 @@ pub const OPEN_PATCH: u8 = 38;
 pub const SAVE_PATCH: u8 = 39;
 /// `x`, `magit-reset-quickly` - a bare prompt, the same shape as `I`/`Y`.
 pub const RESET_QUICKLY: u8 = 40;
-/// `R`, `magit-file-rename` - a bare prompt with its wording overridden
-/// (`Modal::prompt_with`), since it needs to name the file being moved.
+/// `R`, `magit-file-rename` - a bare prompt whose step words itself from
+/// [`crate::modal::PromptCtx::Rename`], since it names the file moving.
 pub const RENAME_FILE: u8 = 41;
 /// `u`'s "set" half, opened from inside the branch popup's own Configure
 /// column when the branch has no upstream yet - a bare prompt, the same
@@ -52,6 +52,96 @@ pub const RENAME_FILE: u8 = 41;
 /// `command` field (the *unset* half needs no prompt at all, so the row
 /// itself is a bare `Command::Dispatch`).
 pub const SET_UPSTREAM: u8 = 42;
+/// `D`'s `F` when the buffer has never carried a pathspec - the one
+/// branch of `magit-diff-toggle-file-filter` that reads rather than
+/// rotates, `(transient-infix-read 'magit:--)`.
+pub const SET_FILE_FILTER: u8 = 43;
+/// `magit-diff-dwim`'s fallback arm - `(call-interactively
+/// #'magit-diff-range)` when nothing at point is recognisable. A
+/// `Modal::Prompt` tag like `SET_FILE_FILTER` above, not a `?`-dispatch
+/// one, so it is numbered with its own block.
+pub const DIFF_DWIM_RANGE: u8 = 47;
+/// `d w` under a prefix argument - `magit-diff-working-tree`'s own
+/// `(and current-prefix-arg (magit-read-branch-or-commit ...))`, once the
+/// revision it asked for is given. A `Modal::Prompt` tag like
+/// `DIFF_DWIM_RANGE` above, and numbered in the same block.
+pub const DIFF_WORKTREE_REV: u8 = 65;
+/// `C s` under a prefix argument, once the depth is given (#155).
+pub const CLONE_DEPTH: u8 = 66;
+/// `o k`'s second question, asked after the module is already gone:
+/// whether to delete its gitdir too (#155). The gitdir *name* travels as
+/// the answer, since `submodule foreach` cannot be asked again by then.
+pub const TRASH_MODULE_GITDIR: u8 = 67;
+/// `! m`'s file, once chosen - the read both the plain row and the
+/// settings group's own `m` reach (#155). `--tool=` travels with it.
+pub const MERGETOOL_FILE: u8 = 68;
+/// `b l`'s second read - the starting point for a branch name that turned
+/// out to be new. The name rides on the modal as
+/// [`crate::modal::PromptCtx::NewBranch`].
+pub const CHECKOUT_START_POINT: u8 = 48;
+/// `t p`'s two questions, each of which offers `n` as an answer rather
+/// than as a cancel: `magit-tag-prune` passes `'noabort`, so declining the
+/// local deletion still asks about the remote one. Esc still abandons the
+/// command outright, as `C-g` does there.
+pub const PRUNE_TAGS_LOCAL_YES: u8 = 50;
+pub const PRUNE_TAGS_LOCAL_NO: u8 = 51;
+pub const PRUNE_TAGS_REMOTE_YES: u8 = 52;
+pub const PRUNE_TAGS_REMOTE_NO: u8 = 53;
+/// `M P`'s answers. The first three are its all-stale prompt, whose keys
+/// are magit's `?s`/`?r`/`?a` - note the first *reads* `[d]efault`, a
+/// mismatch reproduced from magit rather than repaired.
+pub const PRUNE_REFSPECS_DEFAULT: u8 = 54;
+pub const PRUNE_REFSPECS_REMOVE: u8 = 55;
+pub const PRUNE_REFSPECS_ABORT: u8 = 56;
+/// And the ordinary case's single confirmation.
+pub const PRUNE_REFSPECS_CONFIRMED: u8 = 57;
+/// `A h`'s second read - which branch to take the cherry *off*, asked only
+/// when more than one contains it. The commit already chosen, and the
+/// popup's arguments, travel in [`crate::modal::PromptCtx::Cherry`].
+pub const HARVEST_BRANCH: u8 = 58;
+/// `magit-rebase-interactive-assert`'s three answers, which the rebase
+/// popup's four rewriting rows reach through `Modal::Confirm` once the
+/// commit is known. The commit itself, the action and the popup's
+/// arguments travel in `App::pending_rebase`, a `Modal::Confirm` carrying
+/// no `Ctx` of its own - and this ladder spanning several modals rather
+/// than riding on one, which is why it is not a `PromptCtx`.
+///
+/// The published-commits question is a plain `y`, so it needs no tag of
+/// its own beyond "go on"; the merge question is magit's
+/// `magit-read-char-case` with three, of which only two are tags -
+/// `[a]bort` closes the modal, which is what magit's `user-error "Quit"`
+/// amounts to here.
+pub const REBASE_ASSERTED: u8 = 59;
+/// `[s]elect other` - back to `magit-log-select`'s buffer, the same one
+/// the row itself opens (#122).
+pub const REBASE_SELECT_OTHER: u8 = 60;
+/// `[a]bort`. An *offered* answer rather than the modal's own cancel
+/// keys: magit lists it, and a key the modal does not know is ignored
+/// rather than treated as no - so without a tag, `a` would sit there
+/// doing nothing.
+pub const REBASE_QUIT: u8 = 62;
+/// `r r`'s own assert - `magit-commit-amend-assert`, reached from
+/// `magit-rebase-continue` rather than from the four rewriting rows. A
+/// separate tag from [`REBASE_ASSERTED`] because there is nothing left to
+/// ask afterwards: the answer runs `--continue` outright, where that one
+/// re-enters the two-question ladder.
+pub const REBASE_CONTINUE_ASSERTED: u8 = 63;
+/// `b k`'s set question, `magit-confirm t nil "Delete %d branches"` - a
+/// tag rather than a `PendingAction`, because answering it opens the
+/// *second* question (whether to force past unmerged work) rather than
+/// running anything (#131).
+pub const DELETE_BRANCHES: u8 = 64;
+/// `t r`'s prompt, in the two of `magit-tag-release`'s three cases that
+/// ask. Its wording can name the previous tag, so both it and the popup's
+/// `-f` travel in [`crate::modal::PromptCtx::TagRelease`] and the step
+/// words itself from them.
+pub const CREATE_RELEASE_TAG: u8 = 49;
+/// `magit-update-default-branch`, when the remote's default branch has
+/// *not* changed: magit asks which upstream name to replace instead.
+pub const REPLACE_DEFAULT_UPSTREAM: u8 = 44;
+/// The same command when there is no local record of the old default at
+/// all - `magit-read-other-local-branch`, defaulted to `master`.
+pub const NAME_OLD_DEFAULT: u8 = 45;
 /// Rows that run a status-buffer action rather than opening another popup.
 /// The popup closes first, then the action runs against whatever the cursor
 /// is on - which is still the row it was on when the popup opened.
@@ -72,15 +162,51 @@ pub const OPEN_DIFF_REFRESH: u8 = 44;
 pub const OPEN_GITIGNORE: u8 = 45;
 pub const OPEN_LOG_REFRESH: u8 = 46;
 const UNIMPLEMENTED: u8 = 255;
+/// `J`, `magit-display-repository-buffer`: read a buffer name, display it.
+pub const DISPLAY_BUFFER: u8 = 100;
+/// `j` outside the status buffer, `magit-status-quick`.
+pub const DISPLAY_STATUS: u8 = 101;
+/// `j` in the log family, `magit-log-move-to-revision`'s answer (#161).
+pub const JUMP_TO_REVISION: u8 = 102;
 
 /// Where the popup was opened from. Magit gates two of its rows on the
 /// major mode (`:if-mode magit-status-mode` / `:if-not-mode`), and which
 /// buffer is showing is the whole of what the dispatch popup needs to know
-/// about its surroundings.
-#[derive(Clone, Copy, Default)]
+/// about its surroundings - plus, for `J`, which buffers currently exist to
+/// switch to (`magit-get-mode-buffer`'s own candidate list, computed once
+/// when the popup opens - the same "live at open time" rule every other
+/// picker here follows).
+#[derive(Clone, Default)]
 pub struct Ctx {
     pub status_buffer: bool,
+    pub open_buffers: Vec<&'static str>,
 }
+
+fn open_buffer_candidates(_env: &dyn GitService, ctx: &Ctx, _answers: &[String]) -> Vec<String> {
+    ctx.open_buffers.iter().map(|s| s.to_string()).collect()
+}
+
+/// `magit--read-repository-buffer`'s own DEFAULT is `(magit-get-mode-buffer
+/// 'magit-status-mode)`, and it needed no new engine mechanism to port -
+/// `Step::initial` was the wrong tool (tried and reverted: it *prefills the
+/// editor*, so setting it to `"Status"` pre-filtered the picker down to
+/// that one candidate before a key was pressed, hiding every other open
+/// buffer). What actually reproduces the DEFAULT is `PickerState`'s own
+/// existing behaviour: `matches("")` returns every candidate in `items`'
+/// order and `selected` starts at `0`, so RET with nothing typed already
+/// takes the *first* candidate - which is `"Status"` because
+/// `open_buffer_names` always puts it there. No `initial`, no new field;
+/// the ordering already invoked here is the whole port.
+const DISPLAY_BUFFER_STEPS: &[Step<dyn GitService, Ctx>] = &[Step {
+    prompt: "Display magit buffer: ",
+    require_match: Match::Exact,
+    prompt_for: None,
+    answered_by: None,
+    answered_by_ctx: None,
+    choices: None,
+    items: Some(open_buffer_candidates),
+    initial: None,
+}];
 
 fn always(_ctx: &Ctx) -> bool {
     true
@@ -136,6 +262,10 @@ pub const ACTIONS: &[TransientAction<dyn GitService, Ctx, GitError>] = &[
     row!("E", "Transient and dwim commands", "Ediff"),
     row!("f", "Transient and dwim commands", "Fetch", dispatch OPEN_FETCH),
     row!("F", "Transient and dwim commands", "Pull", dispatch OPEN_PULL),
+    // `magit-info`, which opens the Magit **Info manual** in an Emacs
+    // Info buffer. Permanently dim for the same reason `e`/`E` are: the
+    // command is an Emacs facility, not a git one, and there is no
+    // manual shipped with wagit to open.
     row!("h", "Transient and dwim commands", "Help"),
     // `:if-derived magit-mode`, which every wagit buffer satisfies, so the
     // row is always listed. `magit-describe-section` itself is a debugging
@@ -148,8 +278,37 @@ pub const ACTIONS: &[TransientAction<dyn GitService, Ctx, GitError>] = &[
     // key, each available in exactly one buffer, is that pair - not a
     // choice wagit is making.
     row!("j", "Transient and dwim commands", "Jump to section", dispatch OPEN_JUMP, if in_status),
-    row!("j", "Transient and dwim commands", "Display status", if outside_status),
-    row!("J", "Transient and dwim commands", "Display buffer"),
+    // `magit-status-quick`'s own behaviour splits on whether the status
+    // buffer is already showing (refresh it) or not (display it without
+    // refreshing) - and this row is only ever offered in the second case
+    // (`outside_status`), so the first half is unreachable through it by
+    // construction, the same partial-reachability shape several other rows
+    // in this file already have - so switching to `Buffer::Status` is the
+    // whole of the row. The prefix argument is not what decides that and
+    // this comment used to imply it did: `outside_status` is, and #123
+    // gave wagit a prefix argument without changing anything here.
+    TransientAction {
+        key: "j",
+        group: "Transient and dwim commands",
+        help: "Display status",
+        available: outside_status,
+        enabled: always,
+        command: Command::Dispatch(DISPLAY_STATUS),
+    },
+    // `magit-display-repository-buffer`: read one of this repository's
+    // currently-open buffers, display it - no re-read, the same read-free
+    // path `bury` already gives every buffer it parks rather than drops.
+    TransientAction {
+        key: "J",
+        group: "Transient and dwim commands",
+        help: "Display buffer",
+        available: always,
+        enabled: always,
+        command: Command::DispatchSteps {
+            tag: DISPLAY_BUFFER,
+            steps: DISPLAY_BUFFER_STEPS,
+        },
+    },
     row!("l", "Transient and dwim commands", "Log", dispatch OPEN_LOG_MENU),
     row!("L", "Transient and dwim commands", "Log (change)", dispatch OPEN_LOG_REFRESH),
     row!("m", "Transient and dwim commands", "Merge", dispatch OPEN_MERGE),

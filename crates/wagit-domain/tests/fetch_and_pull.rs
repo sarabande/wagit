@@ -33,6 +33,7 @@ impl SyncOps for FakeService {
             FetchTarget::PushRemote => "push-remote".to_string(),
             FetchTarget::Upstream => "upstream".to_string(),
             FetchTarget::Explicit(t) => format!("explicit:{t}"),
+            FetchTarget::Ref { remote, refspec } => format!("ref:{remote} {refspec}"),
             FetchTarget::AllRemotes => "all".to_string(),
         };
         self.0.record(Call::Fetch {
@@ -68,6 +69,9 @@ fn each_fetch_row_names_its_own_target() {
     fetch::fetch_from_pushremote(&service, switches).unwrap();
     fetch::fetch_from_upstream(&service, switches).unwrap();
     fetch::fetch_other(&service, "origin", switches).unwrap();
+    // `o` and `r` are one use case: two magit commands with two readers,
+    // but one `magit-git-fetch` call and one argv shape.
+    fetch::fetch_ref(&service, "origin", "refs/heads/side", switches).unwrap();
     fetch::fetch_all(&service, switches).unwrap();
 
     let targets: Vec<String> = service
@@ -80,7 +84,13 @@ fn each_fetch_row_names_its_own_target() {
         .collect();
     assert_eq!(
         targets,
-        vec!["push-remote", "upstream", "explicit:origin", "all"]
+        vec![
+            "push-remote",
+            "upstream",
+            "explicit:origin",
+            "ref:origin refs/heads/side",
+            "all"
+        ]
     );
 }
 
@@ -105,35 +115,6 @@ fn fetch_switches_reach_the_port_unchanged() {
             force: false,
             target: "upstream".into()
         }]
-    );
-}
-
-/// The pull popup's `F` row says "remotes and prune", so it prunes whether
-/// or not `-p` is toggled - the row's wording is the promise, not the
-/// switch state.
-#[test]
-fn the_pull_popups_prune_row_prunes_regardless_of_the_switch() {
-    let service = FakeService::default();
-
-    fetch::fetch_all_pruning(&service, fetch::Switches::default(), false).unwrap();
-    fetch::fetch_all_pruning(&service, fetch::Switches::default(), true).unwrap();
-
-    assert_eq!(
-        service.calls(),
-        vec![
-            Call::Fetch {
-                prune: false,
-                tags: false,
-                force: false,
-                target: "all".into()
-            },
-            Call::Fetch {
-                prune: true,
-                tags: false,
-                force: false,
-                target: "all".into()
-            },
-        ]
     );
 }
 

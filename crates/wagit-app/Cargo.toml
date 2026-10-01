@@ -13,7 +13,11 @@ wagit-domain = { path = "../wagit-domain", version = "0.1.0" }
 wagit-view = { path = "../wagit-view", version = "0.1.0" }
 indexmap = { version = "2", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
-toml = "1"
+# `preserve_order` keeps a config table in the order the file wrote it.
+# Without it `toml` collects into a `BTreeMap`, so every entry arrives
+# sorted by name - which decides which of two lines claiming one key wins,
+# and reports dead entries in an order the user cannot see in their file.
+toml = { version = "1", features = ["preserve_order"] }
 
 [dev-dependencies]
 wagit-git = { path = "../wagit-git", version = "0.1.0" }

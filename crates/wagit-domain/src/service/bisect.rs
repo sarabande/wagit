@@ -44,4 +44,9 @@ pub trait BisectOps {
         options: &BisectOptions,
     ) -> Result<(), crate::GitError>;
     fn bisect_step(&self, step: BisectStep) -> Result<(), crate::GitError>;
+    /// `git bisect run <shell> -c <cmdline>` - magit's
+    /// `(magit-git-bisect "run" (list shell-file-name shell-command-switch
+    /// cmdline))`. The shell is the caller's `$SHELL`, as
+    /// `shell-file-name` is emacs'.
+    fn bisect_run(&self, cmdline: &str) -> Result<(), crate::GitError>;
 }

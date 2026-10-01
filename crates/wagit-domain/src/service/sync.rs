@@ -8,6 +8,15 @@ pub enum PushTarget<'a> {
     SetUpstream,
     /// User-typed remote/refspec text, e.g. "origin my-branch".
     Explicit(&'a str),
+    /// `m`: every matching branch - magit's `magit-push-matching`, whose
+    /// refspec is the bare `:`.
+    Matching { remote: &'a str },
+    /// `r`: refspecs the user typed - magit's `magit-push-refspecs`.
+    /// Several, because its reader is `magit-completing-read-multiple`.
+    Refspecs {
+        remote: &'a str,
+        refspecs: &'a [String],
+    },
     /// One tag, to one remote - magit's `magit-push-tag`. Kept apart from
     /// `Explicit` because the two are named things the popup collected in
     /// two steps, not a refspec the user wrote; joining them into argv is
@@ -17,7 +26,12 @@ pub enum PushTarget<'a> {
 
 pub struct PushOptions<'a> {
     pub force_with_lease: bool,
+    /// `--force`, magit's `-F` - the unsafe sibling of
+    /// `--force-with-lease`.
+    pub force: bool,
     pub no_verify: bool,
+    /// `--dry-run`, magit's `-n`.
+    pub dry_run: bool,
     /// `--tags`: every tag, alongside whatever else is being pushed.
     pub tags: bool,
     /// `--follow-tags`: only annotated tags reachable from what is pushed.
@@ -38,6 +52,11 @@ pub enum FetchTarget<'a> {
     Upstream,
     /// A remote the user typed.
     Explicit(&'a str),
+    /// One ref from a named remote - magit's `magit-fetch-branch` and
+    /// `magit-fetch-refspec`, which are one `magit-git-fetch` call apiece
+    /// and differ only in what their `interactive` specs read. Both end up
+    /// `cons`ed ahead of the switches, so both are this one target.
+    Ref { remote: &'a str, refspec: &'a str },
     /// `--all`.
     AllRemotes,
 }

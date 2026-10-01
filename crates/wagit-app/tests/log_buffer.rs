@@ -9,17 +9,15 @@
 
 mod support;
 
-use support::{init_repo, run};
+use support::{TestDriver, init_repo, new_driver, run};
 
-use wagit_app::{App, Flow, Key, KeyCode};
+use wagit_app::driver::{Ran, Settled};
+use wagit_app::{App, Key, KeyCode};
 use wagit_domain::service::prelude::*;
 use wagit_git::Repository;
 use wagit_view::Header;
 use wagit_view::node::Node;
 
-/// Which buffer is showing, asked the way anything outside the session has
-/// to ask it: through `view()`. `App::buffer()` is crate-internal, like
-/// `Modal` - `handle_key` in, `view()` out is the whole contract.
 fn showing_log(app: &App) -> bool {
     matches!(app.view().header, Header::Log { .. })
 }
@@ -45,6 +43,7 @@ fn kinds(app: &App) -> Vec<&'static str> {
         .map(|n| match n {
             Node::Commit { .. } => "commit",
             Node::GraphLine { .. } => "graphline",
+            Node::HeaderLine { .. } => "headerline",
             Node::File { .. } => "file",
             Node::Hunk { .. } => "hunk",
             Node::DiffLine { .. } => "diffline",
@@ -57,8 +56,11 @@ fn kinds(app: &App) -> Vec<&'static str> {
             Node::DiffStatFile { .. } => "diffstat",
             Node::Ref { .. } => "ref",
             Node::Cherry { .. } => "cherry",
+            Node::Reflog { .. } => "reflog",
             Node::Empty => "empty",
+            Node::Submodule { .. } => "submodule",
             Node::Spacer => "spacer",
+            Node::LogLimitReached => "log_limit_reached",
         })
         .collect()
 }
@@ -97,7 +99,7 @@ fn drawn(app: &App) -> Vec<String> {
         .iter()
         .filter_map(|n| match n {
             Node::Commit { graph, summary, .. } => Some(format!("{graph}{summary}")),
-            Node::GraphLine { graph } => Some(graph.clone()),
+            Node::GraphLine { graph } => Some(graph.text.clone()),
             _ => None,
         })
         .collect()
@@ -110,13 +112,14 @@ fn drawn(app: &App) -> Vec<String> {
 fn l_edits_the_showing_logs_arguments_and_g_re_reads() {
     let repo = repo_with_a_merge();
     let mut app = new_app(repo.path());
+    let mut driver = new_driver(repo.path());
     app.open_log().expect("open_log");
     assert!(drawn(&app).iter().any(|line| line.starts_with('*')));
 
-    app.handle_key(Key::char('L'));
-    app.handle_key(Key::char('-'));
-    app.handle_key(Key::char('g'));
-    app.handle_key(Key::char('g'));
+    driver.press(&mut app, Key::char('L'));
+    driver.press(&mut app, Key::char('-'));
+    driver.press(&mut app, Key::char('g'));
+    driver.press(&mut app, Key::char('g'));
 
     assert!(showing_log(&app), "still the log buffer");
     let lines = drawn(&app);
@@ -134,13 +137,14 @@ fn l_edits_the_showing_logs_arguments_and_g_re_reads() {
 fn l_opens_holding_the_arguments_the_buffer_was_read_with() {
     let repo = repo_with_a_merge();
     let mut app = new_app(repo.path());
+    let mut driver = new_driver(repo.path());
     // A log deliberately opened without lanes.
-    app.handle_key(Key::char('l'));
-    app.handle_key(Key::char('-'));
-    app.handle_key(Key::char('g'));
-    app.handle_key(Key::char('l'));
+    driver.press(&mut app, Key::char('l'));
+    driver.press(&mut app, Key::char('-'));
+    driver.press(&mut app, Key::char('g'));
+    driver.press(&mut app, Key::char('l'));
 
-    app.handle_key(Key::char('L'));
+    driver.press(&mut app, Key::char('L'));
 
     let wagit_view::ModalView::Transient { switches, .. } =
         app.view().modal.expect("L opened a transient")
@@ -154,20 +158,29 @@ fn l_opens_holding_the_arguments_the_buffer_was_read_with() {
     assert!(!graph.on, "seeded from the buffer, where -g is off");
 }
 
-/// Magit binds `L` in `magit-mode-map`, but its full argument groups are
-/// gated on `(eq major-mode 'magit-log-mode)`
-/// (`magit-log-infix-arguments--show-p`); outside a log buffer it offers a
-/// reduced set that edits the *status* buffer's log sections. wagit does
-/// not parameterise those sections, so `L` there does nothing rather than
-/// offering rows that cannot act.
+/// **Superseded by #166.** `L` in the status buffer opens
+/// `magit-log-refresh` too - see `log_refresh_other_buffers.rs` for its
+/// own `[Margin]` group, which is real there. What stays true, and what
+/// this test now pins instead: the reduced `[Arguments]` group magit
+/// draws over the status buffer's log sections is still unbuilt (#168),
+/// so the popup's own switches are empty rather than showing rows that
+/// cannot act.
 #[test]
-fn l_does_nothing_in_the_status_buffer() {
+fn l_opens_the_margin_group_alone_in_the_status_buffer() {
     let repo = repo_with_a_merge();
     let mut app = new_app(repo.path());
+    let mut driver = new_driver(repo.path());
 
-    app.handle_key(Key::char('L'));
+    driver.press(&mut app, Key::char('L'));
 
-    assert!(app.view().modal.is_none());
+    let Some(wagit_view::ModalView::Transient { switches, .. }) = app.view().modal else {
+        panic!("L opens a transient in the status buffer");
+    };
+    assert!(
+        switches.is_empty(),
+        "no [Arguments] group here yet (#168): {} switches",
+        switches.len()
+    );
 }
 
 /// `L L` is `magit-toggle-margin`: the margin is a thing you hide, not a
@@ -177,18 +190,19 @@ fn l_does_nothing_in_the_status_buffer() {
 fn the_margin_can_be_hidden_and_shown_again_from_the_refresh_popup() {
     let repo = repo_with_a_merge();
     let mut app = new_app(repo.path());
+    let mut driver = new_driver(repo.path());
     app.open_log().expect("open_log");
     assert!(app.view().margin.is_some(), "the log buffer has a margin");
 
-    app.handle_key(Key::char('L'));
-    app.handle_key(Key::char('L'));
+    driver.press(&mut app, Key::char('L'));
+    driver.press(&mut app, Key::char('L'));
 
     assert!(app.view().margin.is_none(), "hidden");
 
     // The row is `:transient t` in magit - the popup stays open, so the
     // next press toggles again rather than reopening it.
     assert!(app.view().modal.is_some(), "the popup is still open");
-    app.handle_key(Key::char('L'));
+    driver.press(&mut app, Key::char('L'));
 
     assert!(app.view().margin.is_some(), "and back");
 }
@@ -199,16 +213,17 @@ fn the_margin_can_be_hidden_and_shown_again_from_the_refresh_popup() {
 fn hiding_the_logs_margin_leaves_the_status_buffers_alone() {
     let repo = repo_with_a_merge();
     let mut app = new_app(repo.path());
+    let mut driver = new_driver(repo.path());
     app.open_log().expect("open_log");
 
-    app.handle_key(Key::char('L'));
-    app.handle_key(Key::char('L'));
+    driver.press(&mut app, Key::char('L'));
+    driver.press(&mut app, Key::char('L'));
     assert!(app.view().margin.is_none());
 
     // The margin rows leave the popup open, so it has to be dismissed
     // before `q` (magit-mode-bury-buffer) reaches the buffer.
-    app.handle_key(Key::new(KeyCode::Esc));
-    app.handle_key(Key::char('q'));
+    driver.press(&mut app, Key::new(KeyCode::Esc));
+    driver.press(&mut app, Key::char('q'));
 
     assert!(app.view().margin.is_some(), "status keeps its own margin");
 }
@@ -219,11 +234,12 @@ fn hiding_the_logs_margin_leaves_the_status_buffers_alone() {
 fn toggling_details_drops_the_author_from_the_margin() {
     let repo = repo_with_a_merge();
     let mut app = new_app(repo.path());
+    let mut driver = new_driver(repo.path());
     app.open_log().expect("open_log");
     assert!(app.view().margin.expect("a margin").details);
 
-    app.handle_key(Key::char('L'));
-    app.handle_key(Key::char('d'));
+    driver.press(&mut app, Key::char('L'));
+    driver.press(&mut app, Key::char('d'));
 
     assert!(!app.view().margin.expect("a margin").details);
 }
@@ -235,11 +251,12 @@ fn toggling_details_drops_the_author_from_the_margin() {
 fn turning_the_graph_switch_off_opens_a_log_without_lanes() {
     let repo = repo_with_a_merge();
     let mut app = new_app(repo.path());
+    let mut driver = new_driver(repo.path());
 
-    app.handle_key(Key::char('l'));
-    app.handle_key(Key::char('-'));
-    app.handle_key(Key::char('g'));
-    app.handle_key(Key::char('l'));
+    driver.press(&mut app, Key::char('l'));
+    driver.press(&mut app, Key::char('-'));
+    driver.press(&mut app, Key::char('g'));
+    driver.press(&mut app, Key::char('l'));
 
     assert!(showing_log(&app));
     let lanes: Vec<String> = drawn(&app);
@@ -257,9 +274,10 @@ fn turning_the_graph_switch_off_opens_a_log_without_lanes() {
 fn the_log_popup_opens_with_magits_own_default_arguments() {
     let repo = repo_with_a_merge();
     let mut app = new_app(repo.path());
+    let mut driver = new_driver(repo.path());
 
-    app.handle_key(Key::char('l'));
-    app.handle_key(Key::char('l'));
+    driver.press(&mut app, Key::char('l'));
+    driver.press(&mut app, Key::char('l'));
 
     assert_eq!(
         drawn(&app),
@@ -280,6 +298,7 @@ fn the_log_popup_opens_with_magits_own_default_arguments() {
 fn the_log_buffer_draws_the_lanes_a_merge_makes() {
     let repo = repo_with_a_merge();
     let mut app = new_app(repo.path());
+    let mut driver = new_driver(repo.path());
 
     app.open_log().expect("open_log");
 
@@ -300,7 +319,7 @@ fn the_log_buffer_draws_the_lanes_a_merge_makes() {
 fn focused_line(app: &App) -> String {
     match app.focused_node() {
         Some(Node::Commit { graph, summary, .. }) => format!("{graph}{summary}"),
-        Some(Node::GraphLine { graph }) => graph.clone(),
+        Some(Node::GraphLine { graph }) => graph.text.clone(),
         other => format!("{other:?}"),
     }
 }
@@ -313,12 +332,13 @@ fn focused_line(app: &App) -> String {
 fn n_steps_over_a_fork_line_rather_than_onto_it() {
     let repo = repo_with_a_merge();
     let mut app = new_app(repo.path());
+    let mut driver = new_driver(repo.path());
     app.open_log().expect("open_log");
 
     assert_eq!(focused_line(&app), "*   Merge side");
 
     // The very next row is `|\  `; `n` must not stop there.
-    app.handle_key(Key::char('n'));
+    driver.press(&mut app, Key::char('n'));
 
     assert_eq!(focused_line(&app), "| * on the side branch");
 }
@@ -335,7 +355,7 @@ fn the_status_buffer_draws_no_lanes() {
         .nodes()
         .iter()
         .filter_map(|n| match n {
-            Node::Commit { graph, .. } => Some(graph.as_str()),
+            Node::Commit { graph, .. } => Some(graph.text.as_str()),
             _ => None,
         })
         .collect();
@@ -360,6 +380,8 @@ fn the_log_buffer_lists_commits_regardless_of_push_state() {
     run(repo.path(), &["commit", "-q", "-am", "unpushed commit"]);
 
     let mut app = new_app(repo.path());
+
+    let mut driver = new_driver(repo.path());
     app.open_log().expect("open_log");
 
     assert!(showing_log(&app));
@@ -380,18 +402,19 @@ fn the_log_buffer_lists_commits_regardless_of_push_state() {
 fn q_returns_to_the_status_buffer_from_the_log_and_quits_from_status() {
     let repo = init_repo();
     let mut app = new_app(repo.path());
+    let mut driver = new_driver(repo.path());
 
     app.open_log().expect("open_log");
     assert!(showing_log(&app));
 
     assert!(
-        matches!(app.handle_key(Key::char('q')), Flow::Continue),
+        matches!(driver.press(&mut app, Key::char('q')), Settled::Continue),
         "q in the log does not quit"
     );
     assert!(!showing_log(&app), "back in the status buffer");
 
     assert!(
-        matches!(app.handle_key(Key::char('q')), Flow::Quit),
+        matches!(driver.press(&mut app, Key::char('q')), Settled::Quit),
         "q in status still quits"
     );
 }
@@ -405,6 +428,8 @@ fn n_walks_from_commit_to_commit() {
     run(repo.path(), &["commit", "-q", "-am", "second commit"]);
 
     let mut app = new_app(repo.path());
+
+    let mut driver = new_driver(repo.path());
     app.open_log().expect("open_log");
 
     assert_eq!(focused(&app), "commit");
@@ -415,7 +440,7 @@ fn n_walks_from_commit_to_commit() {
         kinds(&app)
     );
 
-    app.handle_key(Key::char('n'));
+    driver.press(&mut app, Key::char('n'));
     assert_eq!(focused(&app), "commit", "n moved on to the next commit");
     assert_eq!(app.selected(), Some(1));
 }
@@ -429,10 +454,11 @@ fn n_walks_from_commit_to_commit() {
 fn tab_on_a_commit_does_nothing() {
     let repo = init_repo();
     let mut app = new_app(repo.path());
+    let mut driver = new_driver(repo.path());
     app.open_log().expect("open_log");
 
     assert_eq!(kinds(&app), vec!["commit"]);
-    app.handle_key(Key::new(KeyCode::Tab));
+    driver.press(&mut app, Key::new(KeyCode::Tab));
     assert_eq!(
         kinds(&app),
         vec!["commit"],
@@ -448,9 +474,10 @@ fn tab_on_a_commit_does_nothing() {
 fn the_commit_popup_opens_from_the_log_buffer_targeting_the_row_at_point() {
     let repo = init_repo();
     let mut app = new_app(repo.path());
+    let mut driver = new_driver(repo.path());
     app.open_log().expect("open_log");
 
-    app.handle_key(Key::char('c'));
+    driver.press(&mut app, Key::char('c'));
     assert!(
         app.view().modal.is_some(),
         "the commit popup opened from the log buffer"
@@ -467,8 +494,10 @@ fn staging_a_log_row_is_a_no_op_rather_than_an_error() {
     std::fs::write(repo.path().join("committed.txt"), "dirty\n").unwrap();
 
     let mut app = new_app(repo.path());
+
+    let mut driver = new_driver(repo.path());
     app.open_log().expect("open_log");
-    app.handle_key(Key::new(KeyCode::Enter)); // revision buffer, so a File row exists
+    driver.press(&mut app, Key::new(KeyCode::Enter)); // revision buffer, so a File row exists
     let file = app
         .nodes()
         .iter()
@@ -476,7 +505,7 @@ fn staging_a_log_row_is_a_no_op_rather_than_an_error() {
         .expect("a file row");
     app.select(file);
 
-    app.handle_key(Key::char('s'));
+    driver.press(&mut app, Key::char('s'));
 
     assert!(
         app.view().modal.is_none(),
@@ -499,11 +528,12 @@ fn staging_a_log_row_is_a_no_op_rather_than_an_error() {
 fn the_log_menu_closes_when_it_opens_the_log_buffer() {
     let repo = init_repo();
     let mut app = new_app(repo.path());
+    let mut driver = new_driver(repo.path());
 
-    app.handle_key(Key::char('l'));
+    driver.press(&mut app, Key::char('l'));
     assert!(app.view().modal.is_some(), "the log menu is a popup");
 
-    app.handle_key(Key::char('l'));
+    driver.press(&mut app, Key::char('l'));
     assert!(
         app.view().modal.is_none(),
         "and it closed rather than becoming another popup"
@@ -520,29 +550,37 @@ fn a_popup_row_is_handed_out_and_its_result_reported_when_it_returns() {
 
     let repo = init_repo();
     let mut app = new_app(repo.path());
+    let mut driver = new_driver(repo.path());
     std::fs::write(repo.path().join("committed.txt"), "dirty\n").unwrap();
 
-    app.handle_key(Key::char('z')); // stash popup
-    app.handle_key(Key::char('z')); // "both", which prompts for a message
-    app.handle_key(Key::new(KeyCode::Enter)); // accept git's own default
+    driver.press(&mut app, Key::char('z')); // stash popup
+    driver.press(&mut app, Key::char('z')); // "both", which prompts for a message
+    // `drive` rather than `press`, because the claim is about the state
+    // *between* the two: the row is handed out, and the session goes on
+    // saying what is in flight until the result comes back.
+    assert_eq!(
+        driver.drive(&mut app, Key::new(KeyCode::Enter)),
+        Settled::Running,
+        "the row came back as work to do"
+    );
 
     assert!(app.view().modal.is_none(), "the popup closed");
     match app.view().status {
         StatusLine::Message(text) => {
             assert_eq!(text, "Running stash...", "and says what is in flight")
         }
-        other => panic!(
-            "expected a running message, got {:?}",
-            matches!(other, StatusLine::Hints)
-        ),
+        _ => panic!("expected a running message"),
     }
+    assert!(
+        matches!(driver.runner().ran().last(), Some(Ran::Background(_))),
+        "to a worker, not the terminal"
+    );
 
-    // What the event loop does: take the work, run it, hand back the result.
-    let (job, label) = app.take_job().expect("the row came back as work to do");
-    let service: Box<dyn GitService> = Box::new(Repository::open(repo.path()).expect("open"));
-    let result = job(service.as_ref());
-    app.job_finished(label, result);
-
+    assert_eq!(
+        driver.settle(&mut app),
+        Settled::Continue,
+        "and nothing left pending"
+    );
     match app.view().status {
         StatusLine::Message(text) => assert!(
             text.contains("Stash") && text.contains("finished"),
@@ -550,7 +588,6 @@ fn a_popup_row_is_handed_out_and_its_result_reported_when_it_returns() {
         ),
         _ => panic!("expected the finished message"),
     }
-    assert!(app.take_job().is_none(), "and nothing left pending");
 
     // The stash really happened, and the buffer was refreshed to show it.
     let stashes = std::process::Command::new("git")
@@ -569,6 +606,7 @@ fn a_failed_job_reports_the_failure_rather_than_a_finished_message() {
 
     let repo = init_repo();
     let mut app = new_app(repo.path());
+    let mut driver = new_driver(repo.path());
     run(
         repo.path(),
         &["remote", "add", "origin", "/nonexistent/x.git"],
@@ -584,13 +622,14 @@ fn a_failed_job_reports_the_failure_rather_than_a_finished_message() {
         &["config", "branch.main.merge", "refs/heads/main"],
     );
 
-    app.handle_key(Key::char('P')); // push popup
-    app.handle_key(Key::char('p')); // ...to the configured remote
+    driver.press(&mut app, Key::char('P')); // push popup
+    driver.press(&mut app, Key::char('p')); // ...to the configured remote
 
-    let (job, label) = app.take_job().expect("work to do");
-    let service: Box<dyn GitService> = Box::new(Repository::open(repo.path()).expect("open"));
-    let result = job(service.as_ref());
-    app.job_finished(label, result);
+    // The driver already ran it; what is left to claim is the slot.
+    assert!(
+        matches!(driver.runner().ran().last(), Some(Ran::Background(_))),
+        "work to do",
+    );
 
     match app.view().status {
         StatusLine::Error(text) => assert!(

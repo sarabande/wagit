@@ -21,6 +21,18 @@ pub fn init_repo() -> TempDir {
     // host's global `pull.rebase` (which flips the status header's
     // Merge:/Rebase: label - see `upstream_uses_rebase`).
     run(dir.path(), &["config", "pull.rebase", "false"]);
+    // **A test must never launch the developer's editor.** Since wagit
+    // learned to hand the terminal over, a row carrying `--edit` really
+    // does run whatever git resolves - and git's order is `GIT_EDITOR`,
+    // `core.editor`, `VISUAL`, `EDITOR`. A shell exporting `EDITOR=hx`
+    // therefore had git start helix inside the test harness, which panicked
+    // on a terminal that was not there.
+    //
+    // Set per *repository* rather than through the environment: `set_var`
+    // races with sibling tests spawning git, and this beats `VISUAL`/
+    // `EDITOR` while still losing to a `GIT_EDITOR` a test passes on
+    // purpose - which is how the stub-editor tests name their own.
+    run(dir.path(), &["config", "core.editor", "true"]);
     std::fs::write(dir.path().join("committed.txt"), "line1\nline2\nline3\n").expect("write file");
     run(dir.path(), &["add", "committed.txt"]);
     run(dir.path(), &["commit", "-q", "-m", "initial commit"]);
