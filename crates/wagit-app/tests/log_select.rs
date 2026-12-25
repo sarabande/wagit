@@ -295,11 +295,24 @@ fn the_pick_is_the_commit_under_point() {
     // The argv is the assertion: `r k` rebases from the picked commit, so
     // the process log names it. A resulting tree could not tell the two
     // apart as sharply - both removals leave three commits.
+    //
+    // The prefix length is capped at the sha's own length rather than a
+    // bare `[..8]`, which panicked ("end byte index 8 is out of bounds
+    // for string of length 7") the first time this ran anywhere but this
+    // machine: `under_point` is however long gix abbreviates it to, and
+    // that depends on `core.abbrev`, which `init_repo()` never pins.
+    // This machine's own global config happens to set it to 12 - a
+    // genuinely unrelated, already-documented quirk - so the
+    // slice never ran short here, only on a host with git's own default
+    // (7). The test's actual claim needs only a prefix match, not a
+    // specific length, so capping is the fix rather than pinning a
+    // config this test has no other reason to care about.
+    let prefix = &under_point[..under_point.len().min(8)];
     let commands = process_commands(repo.path());
     assert!(
-        commands.iter().any(|c| c.contains(&under_point[..8])),
+        commands.iter().any(|c| c.contains(prefix)),
         "the row acted on the commit under point ({}), not the newest: {commands:?}",
-        &under_point[..8]
+        prefix
     );
 }
 

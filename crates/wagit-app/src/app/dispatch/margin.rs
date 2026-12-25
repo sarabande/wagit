@@ -3,8 +3,8 @@
 //! Each of the three margin suffixes mutates the buffer-local
 //! `magit--right-margin-config` and then calls `magit-set-buffer-margins`
 //! - so the row edits *whichever buffer the popup was opened over*, and
-//! wagit's equivalent of the redisplay half is free, the margin being
-//! resolved from that state on every frame.
+//!   wagit's equivalent of the redisplay half is free, the margin being
+//!   resolved from that state on every frame.
 //!
 //! All three are `:transient t`, so none of them closes the popup: these
 //! arms return without touching `app.modal`.

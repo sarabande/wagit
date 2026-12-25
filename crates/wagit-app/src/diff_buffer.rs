@@ -266,7 +266,26 @@ impl DiffBuffer {
             return_to,
         };
         buffer.rebuild();
+        buffer.start_at_changed_files();
         buffer
+    }
+
+    /// A revision buffer opens with point on its first diffstat entry
+    /// (the changed-files list) rather than the headers, so `RET` there
+    /// goes straight to that file's diff. Other subjects keep the
+    /// outline's default start.
+    fn start_at_changed_files(&mut self) {
+        if !matches!(self.subject, DiffSubject::Revision(_)) {
+            return;
+        }
+        let first = self
+            .outline
+            .nodes()
+            .iter()
+            .position(|n| matches!(n, Node::DiffStatFile { .. }));
+        if let Some(index) = first {
+            self.outline.select(index);
+        }
     }
 
     pub fn rebuild(&mut self) {
@@ -322,10 +341,10 @@ pub enum DiffMode {
     /// The reason is in fact stronger than that, and different:
     /// `magit-merge-preview-setup-buffer` passes **no arguments at all**
     /// - it binds `magit-buffer-revision` and `magit-buffer-diff-range`
-    /// and nothing else - so `magit-buffer-diff-args` stays nil and
-    /// *nothing in magit ever consults this mode's property*. wagit runs
-    /// the full cascade for it, which is unobservable but is not what
-    /// magit says; magit says the property exists and no one reads it.
+    ///   and nothing else - so `magit-buffer-diff-args` stays nil and
+    ///   *nothing in magit ever consults this mode's property*. wagit runs
+    ///   the full cascade for it, which is unobservable but is not what
+    ///   magit says; magit says the property exists and no one reads it.
     MergePreview,
 }
 

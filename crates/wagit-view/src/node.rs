@@ -327,7 +327,7 @@ pub enum Node {
         /// `(headers)` itself, whose own heading is the refs-and-hash line
         /// that wagit draws as [`crate::View::header`] rather than as a row
         /// - so the top of the block is the only place point can rest to
-        /// mean "the headers section".
+        ///   mean "the headers section".
         section: Option<RevisionSection>,
     },
     /// One line of a commit's full message, in the revision buffer. A log

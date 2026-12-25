@@ -147,9 +147,19 @@ pub(super) fn dispatch_refresh(app: &mut App, tag: u8) -> Result<(), GitError> {
         // the other two have no `[Arguments]` group here to apply (#166's
         // own recorded gap) and are the same plain refresh `g` runs
         // anywhere else.
-        if buffer != RefreshBuffer::Log {
+        if buffer == RefreshBuffer::Status {
             app.modal = None;
             return app.refresh();
+        }
+        // The log-select buffer applies the reduced group to its own
+        // `LogArgs` - `magit-buffer-log-args` - and keeps the revs, which
+        // belong to the selection rather than to the popup.
+        if buffer == RefreshBuffer::LogSelect {
+            let mut args = crate::log_actions::args_from(t.options());
+            args.revs = app.log_select().log.args.revs.clone();
+            app.modal = None;
+            app.log_select_mut().log.args = args;
+            return app.refresh_buffer(crate::app::Buffer::LogSelect);
         }
         let mut args = crate::log_actions::args_from(t.options());
         // The revs are the *buffer's*, not the popup's:

@@ -79,7 +79,7 @@ fn plain_diff_allows(query: &crate::diff_buffer::DiffQuery, op: ApplyOp) -> bool
     }
 }
 
-use super::context::{ActionTarget, ContextProvider, Section};
+use super::context::{ActionTarget, Basis, ContextProvider, Scope, Section};
 
 /// `magit-diff-dwim`'s commit arm: `magit-diff-range "<v>^..<v>"`.
 ///
@@ -1250,40 +1250,109 @@ impl App {
         })
     }
 
+    /// What a hunk or diff line's numbers count in the buffer `RET` was
+    /// pressed in (#184). The status buffer asks the section; a diff buffer
+    /// knows from its query; everything else has no translation built.
+    fn editor_scope(&self) -> Scope {
+        use crate::diff_buffer::DiffQuery as Q;
+        match self.active {
+            Buffer::Status => Scope::Sectioned,
+            Buffer::Diff => match &self.diff().query {
+                Q::Unstaged | Q::SnapshotUnstaged | Q::Worktree { .. } => {
+                    Scope::Fixed(Basis::Worktree)
+                }
+                Q::Staged | Q::SnapshotStaged => Scope::Fixed(Basis::Index),
+                Q::Revision(sha) => Scope::Fixed(Basis::Revision(sha.clone())),
+                _ => Scope::Inert,
+            },
+            _ => Scope::Inert,
+        }
+    }
+
+    /// The worktree line a diff line has become (#181, #184) - what `RET`
+    /// has to ask, because the numbers a row carries are the worktree's,
+    /// the index's or a commit's and the editor opens the file on disk.
+    ///
+    /// A live read of the diff from that basis to the worktree, as magit's
+    /// `magit-diff-visit--offset` runs its own `git diff`, so an edit made
+    /// since the last refresh is accounted for. A path with no edits maps
+    /// to itself.
+    fn worktree_line(&self, path: &str, basis: &Basis, line: u32) -> Result<u32, GitError> {
+        let args = wagit_domain::types::DiffArgs::default();
+        let edits = match basis {
+            Basis::Worktree => return Ok(line),
+            Basis::Index => self.service.diff_unstaged(&args)?,
+            Basis::Revision(sha) => self.service.diff_worktree(Some(sha), &args)?,
+        };
+        let hunks = edits
+            .iter()
+            .find(|entry| entry.path == path)
+            .map_or(&[][..], |entry| entry.hunks.as_slice());
+        Ok(wagit_domain::visit::through_edits(hunks, line))
+    }
+
     /// magit's `RET`, which dispatches on the section at point rather than
     /// meaning one thing.
     ///
     /// Only the rows whose magit binding wagit can reproduce *exactly* are
-    /// bound. A file or hunk is `magit-diff-visit-file`, and it stays
-    /// inert - but **not for the reason recorded here until #114**, which
-    /// was that it visits a blob rather than the worktree file (`C-j`,
-    /// `magit-diff-visit-worktree-file`, is the one that visits the real
-    /// file). That is a difference wagit could model, and hosting an
-    /// editor stopped being a wall when the terminal became handable over.
+    /// bound. A file, hunk or diff line is `magit-diff-visit-file`, and
+    /// since #180/#181 it opens the worktree file in `wagit.editor`
+    /// (default `meowr`) - at the row's line, as `+N`.
     ///
-    /// The wall is the **line**. Both commands "go to the location
-    /// corresponding to the location in the diff", and
-    /// `magit-diff-visit--offset` (magit-diff.el:2010) earns that phrase:
-    /// it runs a second `git diff` and walks its hunk headers to translate
-    /// the diff's line into the worktree's, so edits made since the diff
-    /// was rendered are "automatically accounted for". wagit can compute
-    /// that number. What it cannot do is *hand it to an editor*: there is
-    /// no portable convention (`hx file:N`, `vim +N file`, `code -g
-    /// file:N`), and git itself never passes one, so `$EDITOR` gives
-    /// wagit no ground to stand on.
+    /// **What the line is** (`new_side_line`): a diff line's new-side
+    /// number, a hunk's first changed line, a deleted line the line that now
+    /// follows it. What that number *counts* is the buffer's call
+    /// ([`Self::editor_scope`], #184): the worktree (already the answer),
+    /// the index, or a commit's tree - the last two are translated by
+    /// [`Self::worktree_line`] through a diff against the worktree, the
+    /// idea of `magit-diff-visit--offset` (magit-diff.el:2010), not a probed
+    /// copy of it. A file row has no line and opens at the top.
     ///
-    /// Opening at line 1 where magit opens at line 1400 is the
-    /// half-parity the standing rule exists to prevent - it reads as
-    /// magit's behaviour while silently differing. What would unblock it
-    /// is a configured editor-command template, which is configuration
-    /// wagit deliberately does not read (see the pull popup's own
-    /// refusal to invent a knob for the same purpose).
+    /// **Where it does not apply**: a hunk or diff line in a range, stash or
+    /// other diff buffer stays inert - no translation from those numbers to
+    /// the worktree is built, and opening line 40 of a file where the change
+    /// is at line 12 would be the half-parity the standing rule forbids. A
+    /// file row in those buffers still opens, at the top.
     ///
     /// The log sections' headers are `magit-diff-dwim` - not a second
     /// binding but the whole command, which `magit-log-section-map` remaps
     /// `magit-visit-thing` to - so they run the same resolver `d d` does.
     pub fn visit(&mut self) -> Result<(), GitError> {
         use crate::diff_buffer::DiffQuery;
+        // A diffstat entry in a revision buffer: `RET` goes straight to
+        // that file's section in the diff (the same move as `j` there).
+        if self.active == Buffer::Diff
+            && matches!(
+                self.diff().subject,
+                crate::diff_buffer::DiffSubject::Revision(_)
+            )
+            && matches!(self.focused_node(), Some(Node::DiffStatFile { .. }))
+        {
+            return self.jump_to_diffstat_or_diff();
+        }
+        // A file row opens the worktree file in the editor (#180): a
+        // deliberate divergence from magit's line-aware visit, recorded on
+        // `ActionId::VisitFile`.
+        let target = self.context().editor_target(self.editor_scope());
+        tracing::debug!(
+            buffer = ?self.active,
+            node = ?self.focused_node(),
+            target = ?target.as_ref().map(|t| (&t.path, &t.line)),
+            "visit: editor target"
+        );
+        if let Some(target) = target {
+            let line = match &target.line {
+                Some((n, basis)) => Some(self.worktree_line(&target.path, basis, *n)?),
+                None => None,
+            };
+            let path = target.path;
+            self.start_job(
+                "editor",
+                Box::new(move |service| service.open_in_editor(&path, line)),
+                true,
+            );
+            return Ok(());
+        }
         if let Some(sha) = self.context().current_commit() {
             return self.open_diff_buffer(DiffQuery::Revision(sha));
         }

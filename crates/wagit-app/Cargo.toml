@@ -11,6 +11,9 @@ categories = ["command-line-utilities", "development-tools"]
 [dependencies]
 wagit-domain = { path = "../wagit-domain", version = "0.1.0" }
 wagit-view = { path = "../wagit-view", version = "0.1.0" }
+# The facade only: events cost nothing until the composition root installs a
+# subscriber (`WAGIT_LOG`, #183).
+tracing = "0.1"
 indexmap = { version = "2", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
 # `preserve_order` keeps a config table in the order the file wrote it.

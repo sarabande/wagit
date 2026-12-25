@@ -5,7 +5,7 @@
 use std::collections::HashSet;
 
 use crate::focus::{ActionId, Focus};
-use wagit_view::node::{Node, SectionKind};
+use wagit_view::node::{LineKind, Node, SectionKind};
 
 use super::{Context, Outline};
 
@@ -99,9 +99,9 @@ fn all_hunk_folds(ctx: &Context) -> HashSet<crate::outline::HunkFold> {
 /// its target up as `((,type) (status))`, an ident carrying *no* value,
 /// while a real unpushed section's ident is `(unpushed . "@{upstream}..")`
 /// - dumped from Magit 4.6.0, where `unstaged` and `staged` really do come
-/// back as `((unstaged) (status))` and `((staged) (status))` with a nil
-/// value. Reproducing the other two would be inventing behaviour rather
-/// than porting it.
+///   back as `((unstaged) (status))` and `((staged) (status))` with a nil
+///   value. Reproducing the other two would be inventing behaviour rather
+///   than porting it.
 fn swapped_section(kind: SectionKind) -> Option<SectionKind> {
     match kind {
         SectionKind::Staged => Some(SectionKind::Unstaged),
@@ -260,6 +260,51 @@ impl Outline {
             return;
         };
         self.selected = Some(prev);
+    }
+
+    /// Jump to the next/previous file row. Not a magit binding (magit has
+    /// only `^` then `M-n`); an extension on keys magit leaves free.
+    /// Folded files are still file rows, so this walks them like any other.
+    pub fn move_file(&mut self, forward: bool) {
+        let stops = self.stops_where(|nodes, i| matches!(nodes[i], Node::File { .. }));
+        self.jump_among(&stops, forward);
+    }
+
+    /// Jump to the first row of the next/previous *change* - a run of added
+    /// or removed lines, so context lines and the rest of the run are skipped.
+    /// Only visible rows exist in `nodes`, so a folded hunk has none to land on.
+    pub fn move_change(&mut self, forward: bool) {
+        let is_change = |node: &Node| {
+            matches!(
+                node,
+                Node::DiffLine {
+                    kind: LineKind::Add | LineKind::Del,
+                    ..
+                }
+            )
+        };
+        let stops = self
+            .stops_where(|nodes, i| is_change(&nodes[i]) && (i == 0 || !is_change(&nodes[i - 1])));
+        self.jump_among(&stops, forward);
+    }
+
+    fn stops_where(&self, pred: impl Fn(&[Node], usize) -> bool) -> Vec<usize> {
+        (0..self.nodes.len())
+            .filter(|&i| pred(&self.nodes, i))
+            .collect()
+    }
+
+    /// Nearest stop strictly after/before point; no stop is a no-op.
+    fn jump_among(&mut self, stops: &[usize], forward: bool) {
+        let current = self.selected.unwrap_or(0);
+        let target = if forward {
+            stops.iter().find(|&&i| i > current)
+        } else {
+            stops.iter().rev().find(|&&i| i < current)
+        };
+        if let Some(&t) = target {
+            self.selected = Some(t);
+        }
     }
 
     /// Plain line-at-a-time movement, unlike `move_next`/`move_prev` - lands
@@ -517,9 +562,9 @@ impl Outline {
     /// A stash buffer draws a `(diffstat)` under each of its three
     /// sections, where every other diff buffer has one at the buffer root
     /// - so this is the question "does this diffstat have a parent at
-    /// all", and it is asked twice: by `toggle`, which folds it through
-    /// its own per-section key, and by `parent_index`, which sends `^` to
-    /// the heading it belongs to.
+    ///   all", and it is asked twice: by `toggle`, which folds it through
+    ///   its own per-section key, and by `parent_index`, which sends `^` to
+    ///   the heading it belongs to.
     ///
     /// Strictly *above* `index`, because `enclosing_section_kind` is
     /// inclusive and would answer `DiffStat` on the heading itself. The

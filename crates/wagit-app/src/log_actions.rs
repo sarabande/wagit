@@ -182,6 +182,53 @@ pub const SWITCHES: &[Switch] = &[
     },
 ];
 
+/// `magit-log-refresh`'s second `[Arguments]` group (magit-log.el:557),
+/// `:if-not-mode magit-log-mode` - the five rows drawn over the status and
+/// log-select buffers. Same keys and values as the shared table above
+/// (`magit-log:-n` / `magit-log:--*-order` are the very infixes `l`
+/// uses), so toggling one writes the same `Options` entry `args_from`
+/// already reads; only the heading differs. `$enabled` is false for the
+/// status buffer, whose commit sections have no graph/colour/decoration/
+/// order/limit parameters yet (#168).
+macro_rules! reduced_switches {
+    ($enabled:expr) => {
+        &[
+            Switch {
+                key: "-n",
+                label: "Limit number of commits (-n256)",
+                enabled: $enabled,
+                group: "Arguments",
+            },
+            Switch {
+                key: "-o",
+                label: "Order commits by (--[topo|author-date|date]-order)",
+                enabled: $enabled,
+                group: "Arguments",
+            },
+            Switch {
+                key: "-g",
+                label: "Show graph (--graph)",
+                enabled: $enabled,
+                group: "Arguments",
+            },
+            Switch {
+                key: "-c",
+                label: "Show graph in color (--color)",
+                enabled: $enabled,
+                group: "Arguments",
+            },
+            Switch {
+                key: "-d",
+                label: "Show refnames (--decorate)",
+                enabled: $enabled,
+                group: "Arguments",
+            },
+        ]
+    };
+}
+pub const REDUCED_SWITCHES: &[Switch] = reduced_switches!(true);
+pub const REDUCED_SWITCHES_UNWIRED: &[Switch] = reduced_switches!(false);
+
 /// `-n`, `-A`, `-F`, `-G`, `-S` and `--` read a value rather than
 /// toggling - transient's `transient-option`.
 pub const VALUE_OPTIONS: &[&str] = &["-n", "-A", "-F", "-G", "-S", "--", "-L"];

@@ -9,8 +9,8 @@
 //! through it (`magit-with-temp-index`, the machinery that kept it dimmed
 //! until `run_git_with_env` existed), and `f` file is `magit-file-checkout`
 //! - `git checkout <rev> -- <file>` - which landed as a two-step row,
-//! revision then file, the file step's candidates read from the revision
-//! the first step just answered.
+//!   revision then file, the file step's candidates read from the revision
+//!   the first step just answered.
 //!
 //! `b` branch is magit's `magit-branch-reset`, which is also the branch
 //! popup's `x` - so the row itself lives in `branch_actions` and this table

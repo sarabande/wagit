@@ -9,7 +9,7 @@
 
 mod support;
 
-use support::{TestDriver, init_repo, new_driver, run};
+use support::{init_repo, new_driver, run};
 
 use wagit_app::driver::{Ran, Settled};
 use wagit_app::{App, Key, KeyCode};
@@ -158,15 +158,12 @@ fn l_opens_holding_the_arguments_the_buffer_was_read_with() {
     assert!(!graph.on, "seeded from the buffer, where -g is off");
 }
 
-/// **Superseded by #166.** `L` in the status buffer opens
-/// `magit-log-refresh` too - see `log_refresh_other_buffers.rs` for its
-/// own `[Margin]` group, which is real there. What stays true, and what
-/// this test now pins instead: the reduced `[Arguments]` group magit
-/// draws over the status buffer's log sections is still unbuilt (#168),
-/// so the popup's own switches are empty rather than showing rows that
-/// cannot act.
+/// **Superseded by #166, then #168.** `L` in the status buffer opens
+/// `magit-log-refresh` too. The reduced `[Arguments]` group magit draws
+/// over the status buffer's log sections is listed but dim: its commit
+/// sections cannot take graph/colour/decoration/order/limit yet.
 #[test]
-fn l_opens_the_margin_group_alone_in_the_status_buffer() {
+fn l_opens_the_margin_group_and_a_dim_reduced_arguments_group_in_the_status_buffer() {
     let repo = repo_with_a_merge();
     let mut app = new_app(repo.path());
     let mut driver = new_driver(repo.path());
@@ -176,10 +173,19 @@ fn l_opens_the_margin_group_alone_in_the_status_buffer() {
     let Some(wagit_view::ModalView::Transient { switches, .. }) = app.view().modal else {
         panic!("L opens a transient in the status buffer");
     };
-    assert!(
-        switches.is_empty(),
-        "no [Arguments] group here yet (#168): {} switches",
-        switches.len()
+    assert_eq!(
+        switches
+            .iter()
+            .map(|s| (s.chord, s.supported))
+            .collect::<Vec<_>>(),
+        vec![
+            ("-n", false),
+            ("-o", false),
+            ("-g", false),
+            ("-c", false),
+            ("-d", false)
+        ],
+        "the reduced group, none of it runnable (#168)"
     );
 }
 
@@ -298,7 +304,6 @@ fn the_log_popup_opens_with_magits_own_default_arguments() {
 fn the_log_buffer_draws_the_lanes_a_merge_makes() {
     let repo = repo_with_a_merge();
     let mut app = new_app(repo.path());
-    let mut driver = new_driver(repo.path());
 
     app.open_log().expect("open_log");
 
@@ -380,8 +385,6 @@ fn the_log_buffer_lists_commits_regardless_of_push_state() {
     run(repo.path(), &["commit", "-q", "-am", "unpushed commit"]);
 
     let mut app = new_app(repo.path());
-
-    let mut driver = new_driver(repo.path());
     app.open_log().expect("open_log");
 
     assert!(showing_log(&app));

@@ -12,9 +12,9 @@
 //! obvious candidate.** Configuring it makes the repository unopenable -
 //! `App::new` reads status, which resolves the algorithm and refuses (#66)
 //! - so there is no session in which a row could override it. Precedence
-//! is asked the only way that is left: against an input where `minimal`
-//! and `histogram` genuinely produce different hunks, found by generating
-//! repetitive three-token files until git's own output disagreed.
+//!   is asked the only way that is left: against an input where `minimal`
+//!   and `histogram` genuinely produce different hunks, found by generating
+//!   repetitive three-token files until git's own output disagreed.
 
 mod support;
 

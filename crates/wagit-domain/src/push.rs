@@ -316,7 +316,12 @@ mod tests {
     fn a_refspecs_glob_decides_which_remote_branch_a_ref_tracks() {
         let ordinary = [spec("origin", "refs/heads/*", "refs/remotes/origin/*")];
 
-        let cases: [(&str, &[(String, String, String)], Option<(&str, &str)>); 6] = [
+        type Case<'a> = (
+            &'a str,
+            &'a [(String, String, String)],
+            Option<(&'a str, &'a str)>,
+        );
+        let cases: [Case; 6] = [
             // The everyday clone refspec.
             (
                 "refs/remotes/origin/feature",

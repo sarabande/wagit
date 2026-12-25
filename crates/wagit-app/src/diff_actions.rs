@@ -362,7 +362,7 @@ pub fn args_from(options: &crate::transient::Options) -> wagit_domain::types::Di
         // - so one typed line, split on `crm-separator`.
         paths: options
             .value("--")
-            .map(|text| wagit_domain::crm::split(text))
+            .map(wagit_domain::crm::split)
             .unwrap_or_default(),
         context: options
             .value("-U")

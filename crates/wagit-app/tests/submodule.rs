@@ -170,7 +170,6 @@ fn each_row_offers_the_modules_magits_predicate_allows() {
         ],
     );
     let mut app = new_app(&into);
-    let mut driver = new_driver(&into);
     assert!(offered(&mut app, 'r').is_empty());
     assert_eq!(offered(&mut app, 'u'), vec!["mod".to_string()]);
 }

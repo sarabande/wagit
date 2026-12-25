@@ -3,6 +3,8 @@
 //! loop. Nothing above this line knows which `GitService` implementation
 //! it is talking to.
 
+pub mod logging;
+
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError};
 

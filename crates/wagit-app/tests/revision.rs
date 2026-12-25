@@ -697,6 +697,9 @@ fn n_treats_the_message_as_one_stop_however_many_lines_it_has() {
         "the fixture's whole point is a message longer than one line"
     );
 
+    // A revision buffer opens on its changed files; these walks start at the top.
+    app.select(0);
+
     assert_eq!(
         stops(&mut app, 8),
         vec![
@@ -753,6 +756,7 @@ fn n_stops_on_each_header_line_that_opens_its_own_section() {
          walk below to say anything"
     );
 
+    app.select(0);
     assert_eq!(
         stops(&mut app, 9),
         vec![
@@ -1584,6 +1588,7 @@ fn caret_on_a_revision_buffers_diffstat_has_no_parent_to_walk_to() {
          (row {diffstat}) - that is what puts a non-stash heading in the \
          walk's way"
     );
+    app.select(0);
     while app.view().selected != Some(diffstat) {
         let before = app.view().selected;
         driver.press(&mut app, key('n'));
@@ -2167,4 +2172,33 @@ fn enter_on_a_ref_or_identity_header_line_does_nothing() {
             "and it did not move point either"
         );
     }
+}
+
+#[test]
+fn a_revision_buffer_opens_on_its_first_changed_file() {
+    let repo = init_repo();
+    std::fs::write(repo.path().join("committed.txt"), "line1\nCHANGED\nline3\n").unwrap();
+    run(repo.path(), &["commit", "-q", "-am", "change a file"]);
+    let mut app = new_app(repo.path());
+    let mut driver = new_driver(repo.path());
+    show_head(&mut driver, &mut app);
+
+    assert!(matches!(
+        app.focused_node(),
+        Some(Node::DiffStatFile { .. })
+    ));
+}
+
+#[test]
+fn enter_on_a_diffstat_entry_jumps_to_that_files_diff() {
+    let repo = init_repo();
+    std::fs::write(repo.path().join("committed.txt"), "line1\nCHANGED\nline3\n").unwrap();
+    run(repo.path(), &["commit", "-q", "-am", "change a file"]);
+    let mut app = new_app(repo.path());
+    let mut driver = new_driver(repo.path());
+    show_head(&mut driver, &mut app);
+
+    driver.press(&mut app, Key::new(KeyCode::Enter));
+
+    assert!(matches!(app.focused_node(), Some(Node::File { .. })));
 }

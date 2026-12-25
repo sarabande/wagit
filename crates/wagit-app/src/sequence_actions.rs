@@ -90,8 +90,8 @@ pub struct Sequencing {
     ///
     /// magit's `(or (magit-region-values 'commit) (magit-read-... prompt))`
     /// - the region replaces the read entirely, so a row with one reaches
-    /// git without asking anything. Empty when there is no region, which
-    /// is the `or`'s second arm.
+    ///   git without asking anything. Empty when there is no region, which
+    ///   is the `or`'s second arm.
     ///
     /// Resolved when the popup opens rather than per keypress, as `target`
     /// beside it is and for the same reason: magit resolves a transient's
@@ -478,7 +478,7 @@ fn edits_the_message(options: &Options) -> bool {
 ///
 /// The defun takes `(rev)` and nothing else - no `(magit-merge-arguments)`
 /// - so this popup's `=s` strategy and `-F` fast-forward do not reach it.
-/// That is why `Options` goes unread.
+///   That is why `Options` goes unread.
 fn squash(
     service: &dyn GitService,
     _ctx: &Sequencing,

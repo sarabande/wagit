@@ -33,7 +33,7 @@ fn new_app(repo_path: &std::path::Path) -> App {
 
 fn log_with(repo: &std::path::Path, args: LogArgs) -> (App, TestDriver) {
     let mut app = new_app(repo);
-    let mut driver = new_driver(repo);
+    let driver = new_driver(repo);
     app.open_log_with(args, false).expect("open the log");
     (app, driver)
 }
@@ -93,7 +93,7 @@ fn diff_line_texts(app: &App) -> Vec<String> {
 #[test]
 fn a_commits_diff_renders_as_file_and_hunk_sections() {
     let repo = one_change();
-    let (mut app, mut driver) = log_with(repo.path(), ungraphed_patch(2));
+    let (app, _driver) = log_with(repo.path(), ungraphed_patch(2));
 
     assert!(
         app.nodes()
@@ -123,7 +123,7 @@ fn a_commits_diff_renders_as_file_and_hunk_sections() {
 #[test]
 fn removed_and_added_signs_and_context_leading_space_survive() {
     let repo = one_change();
-    let (mut app, mut driver) = log_with(repo.path(), ungraphed_patch(2));
+    let (app, _driver) = log_with(repo.path(), ungraphed_patch(2));
 
     let texts = diff_line_texts(&app);
     assert!(texts.contains(&"old".to_string()), "{texts:?}");
@@ -141,7 +141,7 @@ fn a_commit_touching_two_files_gets_two_file_sections() {
     run(repo.path(), &["add", "-A"]);
     run(repo.path(), &["commit", "-qm", "add a and b"]);
 
-    let (mut app, mut driver) = log_with(repo.path(), ungraphed_patch(1));
+    let (app, _driver) = log_with(repo.path(), ungraphed_patch(1));
 
     let paths: Vec<&str> = app
         .nodes()

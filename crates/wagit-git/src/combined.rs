@@ -304,8 +304,8 @@ fn header_path(line: &str) -> Option<String> {
 /// assumed ("a merge diff renames nothing") and a real
 /// `git show --diff-merges=first-parent` disproved: with `diff.renames` on
 /// - git's default since 2.9 - a merge whose first-parent diff includes a
-/// rename emits `diff --git a/old.txt b/new.txt`. The *new* name is the
-/// one wanted, since that is the path the commit produced.
+///   rename emits `diff --git a/old.txt b/new.txt`. The *new* name is the
+///   one wanted, since that is the path the commit produced.
 ///
 /// So the equal-halves case is solved by arithmetic (`"a/" + p + " b/" + p`
 /// is `2 + n + 3 + n` bytes, so `n = (len - 5) / 2`), which is what handles

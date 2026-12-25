@@ -9,7 +9,7 @@
 
 mod support;
 
-use support::{TestDriver, init_repo, new_driver, run};
+use support::{init_repo, new_driver, run};
 
 use wagit_app::{App, Key};
 use wagit_domain::service::prelude::*;

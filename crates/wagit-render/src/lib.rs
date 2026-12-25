@@ -4,5 +4,6 @@ pub mod modal_view;
 pub mod refine;
 pub mod render;
 pub mod row;
+pub mod syntax;
 pub mod theme;
 pub mod view;

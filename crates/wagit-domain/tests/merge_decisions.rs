@@ -14,8 +14,8 @@ use wagit_domain::service::{
 
 /// This file's own narrow fake, per the convention that `fake::FakeService`
 /// - the full 129-method port - is reserved for the object-safety proof in
-/// `push_and_branch_sequencing.rs`. Absorb needs five traits rather than
-/// two, so the stubs below are the price of keeping that line.
+///   `push_and_branch_sequencing.rs`. Absorb needs five traits rather than
+///   two, so the stubs below are the price of keeping that line.
 ///
 /// `push_remote` is the one knob: `magit-get-push-branch` resolves a remote
 /// from config and then *verifies* the tracking ref, and absorb's whole

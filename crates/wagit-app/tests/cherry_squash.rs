@@ -115,7 +115,6 @@ fn type_text(driver: &mut TestDriver, app: &mut App, text: &str) {
 fn the_cherry_pick_popup_lists_squash_as_a_live_row() {
     let repo = init_repo();
     let mut app = new_app(repo.path());
-    let mut driver = new_driver(repo.path());
     app.open_cherry_pick_transient();
 
     let rows = action_rows(&app);

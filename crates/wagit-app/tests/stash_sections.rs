@@ -90,7 +90,7 @@ fn rev_parse(repo: &std::path::Path, spec: &str) -> String {
 
 /// Opens the status buffer's Stashes section, which is collapsed in a
 /// fresh buffer, then opens the stash under point.
-fn open_the_stash(driver: &mut TestDriver, app: &mut App, repo: &std::path::Path) {
+fn open_the_stash(driver: &mut TestDriver, app: &mut App, _repo: &std::path::Path) {
     select(
         driver,
         app,
@@ -560,7 +560,7 @@ fn the_rev_names_the_stash_the_buffer_was_opened_on() {
 }
 
 /// Turns the diffstat on in the showing stash buffer - `D` `-s` `g`.
-fn turn_stat_on(driver: &mut TestDriver, app: &mut App, repo: &std::path::Path) {
+fn turn_stat_on(driver: &mut TestDriver, app: &mut App, _repo: &std::path::Path) {
     app.open_diff_refresh();
     driver.press(app, key('-'));
     driver.press(app, key('s'));

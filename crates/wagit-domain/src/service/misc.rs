@@ -77,4 +77,13 @@ pub trait MiscOps {
     /// `magit--read-mergetool` (magit-extras.el:90), which takes the
     /// lines indented by two tabs and offers them with REQUIRE-MATCH `t`.
     fn mergetool_tools(&self) -> Result<Vec<String>, crate::GitError>;
+    /// `RET` on a file row (#180) - open the worktree file `path` (relative
+    /// to the root) in an editor, with the terminal handed over.
+    ///
+    /// `line` is the 1-based worktree line to land on, passed as `+N` before
+    /// the path (vim's convention, which `meowr` follows - #247). The
+    /// editor is `wagit.editor` (program plus arguments, the path appended),
+    /// defaulting to `meowr`. An editor row in the `T T` sense - it cannot
+    /// go to a worker.
+    fn open_in_editor(&self, path: &str, line: Option<u32>) -> Result<(), crate::GitError>;
 }

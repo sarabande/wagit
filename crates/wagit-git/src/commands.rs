@@ -162,6 +162,7 @@ fn is_probe(args: &[&str]) -> bool {
 }
 
 fn record(cwd: &Path, args: &[&str], code: i32, output: &str) {
+    tracing::debug!(cwd = %cwd.display(), ?args, code, "git");
     if is_probe(args) {
         return;
     }
@@ -2785,6 +2786,53 @@ pub fn launch_detached(cwd: &Path, program: &str, args: &[&str]) -> Result<(), G
         .spawn()
         .map(|_child| ())
         .map_err(|err| GitError::Command(format!("cannot launch {program}: {err}")))
+}
+
+/// `RET` on a file row (#180): `<editor> <path>` with the terminal inherited.
+///
+/// `editor` is `wagit.editor` - a program and its arguments split on
+/// whitespace, `+N` (when a line is known) and the path appended last - and
+/// `meowr` when unset. Like
+/// [`run_git_interactive`] the caller must already have suspended the TUI;
+/// unlike it nothing is recorded in `$`, which lists git invocations only.
+pub fn open_in_editor(
+    cwd: &Path,
+    editor: Option<&str>,
+    path: &str,
+    line: Option<u32>,
+) -> Result<(), GitError> {
+    let mut words = editor
+        .map(str::split_whitespace)
+        .into_iter()
+        .flatten()
+        .map(str::to_string)
+        .collect::<Vec<_>>();
+    if words.is_empty() {
+        words.push("meowr".to_string());
+    }
+    let program = words.remove(0);
+    tracing::info!(%program, args = ?words, ?line, path, cwd = %cwd.display(), "editor: launch");
+    let status = Command::new(&program)
+        .args(&words)
+        .args(line.map(|n| format!("+{n}")))
+        .arg(path)
+        .current_dir(cwd)
+        .stdin(Stdio::inherit())
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit())
+        .status()
+        .map_err(|err| {
+            tracing::warn!(%program, %err, "editor: cannot launch");
+            GitError::Command(format!("cannot launch {program}: {err}"))
+        })?;
+    tracing::info!(%program, ?status, "editor: exited");
+    if status.success() {
+        return Ok(());
+    }
+    Err(GitError::Command(format!(
+        "{program} exited {}",
+        status.code().unwrap_or(-1)
+    )))
 }
 
 /// The shell magit hands a command to: `shell-file-name`, which emacs

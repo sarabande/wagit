@@ -16,7 +16,7 @@
 
 mod support;
 
-use support::{TestDriver, init_repo, new_driver, run};
+use support::{init_repo, new_driver, run};
 
 use wagit_app::driver::Ran;
 use wagit_app::{App, Key};
@@ -87,7 +87,6 @@ fn ahead_of_upstream() -> tempfile::TempDir {
 fn the_interactive_switch_is_offered_now() {
     let repo = init_repo();
     let mut app = new_app(repo.path());
-    let mut driver = new_driver(repo.path());
     app.open_rebase_transient();
 
     assert_eq!(
@@ -176,8 +175,6 @@ fn edit_todo_is_offered_only_while_a_rebase_is_underway() {
     let repo = ahead_of_upstream();
 
     let mut app = new_app(repo.path());
-
-    let mut driver = new_driver(repo.path());
     app.open_rebase_transient();
     assert!(
         !rows(&app)
@@ -200,8 +197,6 @@ fn edit_todo_is_offered_only_while_a_rebase_is_underway() {
     assert!(!out.status.success(), "the rebase should have stopped");
 
     let mut app = new_app(repo.path());
-
-    let mut driver = new_driver(repo.path());
     app.open_rebase_transient();
     let row = rows(&app)
         .into_iter()

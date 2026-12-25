@@ -55,6 +55,10 @@ pub fn default_keymap() -> Keymap {
             ("prev_section".to_string(), "p".to_string()),
             ("next_hunk".to_string(), "alt+n".to_string()),
             ("prev_hunk".to_string(), "alt+p".to_string()),
+            ("next_file".to_string(), "}".to_string()),
+            ("prev_file".to_string(), "{".to_string()),
+            ("next_change".to_string(), ")".to_string()),
+            ("prev_change".to_string(), "(".to_string()),
             ("parent".to_string(), "^".to_string()),
             ("next_line".to_string(), "down".to_string()),
             ("prev_line".to_string(), "up".to_string()),
@@ -242,11 +246,11 @@ enum Table {
 ///
 /// wagit stores the inverse of a keymap - action to key, not key to action
 /// - which lets two actions claim one key, and `resolve_action` then hands
-/// it to whichever was declared first. Defaults are declared first, so
-/// without this an override of a key a default already held changed
-/// nothing and reported nothing: `next_line = "n"` looked right and lost
-/// silently to the default `next_section = "n"`. That is the trap a user
-/// hits the moment they try to fix a keymap.
+///   it to whichever was declared first. Defaults are declared first, so
+///   without this an override of a key a default already held changed
+///   nothing and reported nothing: `next_line = "n"` looked right and lost
+///   silently to the default `next_section = "n"`. That is the trap a user
+///   hits the moment they try to fix a keymap.
 ///
 /// A key belongs to one action, so claiming it takes it from the other,
 /// which can leave that other action unbound - exactly as re-binding a key

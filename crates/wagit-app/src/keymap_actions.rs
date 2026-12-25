@@ -49,6 +49,38 @@ pub const KEYMAP_ACTIONS: &[KeymapAction<App, GitError>] = &[
         },
     },
     KeymapAction {
+        name: "move_next_file",
+        help: Some("Jump to next file"),
+        handler: |app| {
+            app.move_file(true);
+            Ok(Flow::Continue)
+        },
+    },
+    KeymapAction {
+        name: "move_prev_file",
+        help: Some("Jump to previous file"),
+        handler: |app| {
+            app.move_file(false);
+            Ok(Flow::Continue)
+        },
+    },
+    KeymapAction {
+        name: "move_next_change",
+        help: Some("Jump to next change"),
+        handler: |app| {
+            app.move_change(true);
+            Ok(Flow::Continue)
+        },
+    },
+    KeymapAction {
+        name: "move_prev_change",
+        help: Some("Jump to previous change"),
+        handler: |app| {
+            app.move_change(false);
+            Ok(Flow::Continue)
+        },
+    },
+    KeymapAction {
         name: "move_parent",
         help: Some("Move to parent section"),
         handler: |app| {

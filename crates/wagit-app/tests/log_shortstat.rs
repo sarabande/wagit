@@ -71,7 +71,7 @@ fn key(c: char) -> Key {
 /// the only place magit binds this row.
 fn log_with_refresh_popup(repo: &std::path::Path) -> (App, TestDriver) {
     let mut app = new_app(repo);
-    let mut driver = new_driver(repo);
+    let driver = new_driver(repo);
     app.open_log().expect("open the log");
     app.open_log_refresh();
     (app, driver)
@@ -141,7 +141,7 @@ fn repo_with_a_mixed_commit() -> tempfile::TempDir {
 #[test]
 fn the_shortstat_row_is_no_longer_dimmed() {
     let repo = init_repo();
-    let (mut app, mut driver) = log_with_refresh_popup(repo.path());
+    let (app, _driver) = log_with_refresh_popup(repo.path());
 
     let ModalView::Transient { groups, .. } = app.view().modal.expect("the popup is open") else {
         panic!("the log refresh popup is a transient");

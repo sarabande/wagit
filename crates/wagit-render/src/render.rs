@@ -86,8 +86,8 @@ fn footer(model: &View) -> &'static str {
 }
 
 /// Draws one frame: header, the status outline (as a list, keeping point
-/// roughly centered in the viewport via `scroll_padding` rather than
-/// letting it ride the top/bottom edge), a static footer, and - if a popup
+/// kept on the viewport's middle row rather than letting it ride the
+/// top/bottom edge), a static footer, and - if a popup
 /// is open - the modal overlay on top.
 ///
 /// `list_state` is owned by the caller (the event loop) and persists
@@ -134,7 +134,12 @@ pub fn render(
     // (ratatui-widgets `list/rendering.rs`), which would repaint the one
     // row where the add/remove wash matters most with a flat `cursor_bg`.
     let highlighted = crate::row::hunk_at(model.rows, model.selected);
-    let rows = crate::row::build_rows(model.rows, highlighted, model.refine_hunks);
+    let rows = crate::row::build_rows(
+        model.rows,
+        highlighted,
+        model.refine_hunks,
+        model.syntax_highlight,
+    );
     let gutter = view::gutter_width(&rows);
     // One instant for the whole frame, so two rows the same age never
     // disagree because the clock ticked between them - and, when a margin
@@ -210,20 +215,45 @@ pub fn render(
         .into_iter()
         .map(|(line, style)| ListItem::new(view::scroll_line(line, hscroll)).style(style))
         .collect();
-    // `scroll_padding` used to be set to half the list height, forcing the
-    // selection toward dead centre on every frame. Real Doom Emacs doesn't
-    // do that: `scroll-conservatively 10` / `scroll-margin 0` (checked
-    // against `~/.config/emacs/lisp/doom-emacs.el`, not assumed) means the
-    // viewport stays put and scrolls only the minimum needed to keep point
-    // on screen. Forced centring can't be honoured near a buffer's start
-    // or end (there aren't enough rows to pad with), so the selection's
-    // on-screen row would visibly jump there - reported as "the
-    // highlighted line jumps around". No padding is ratatui's own minimal-
-    // scroll default, which matches the shape of Emacs's actual behaviour
-    // far better than centring did.
+    // The selection is kept on the middle row of the list, always: the
+    // offset is derived from `selected` every frame rather than left to
+    // ratatui's minimal scroll. Near either end of the buffer there are not
+    // enough rows to pad with, so the offset clamps to `0..=last_top` and
+    // the selection drifts off-centre there instead of showing blank rows.
+    // This is a deliberate divergence from Doom's `scroll-conservatively 10`.
     let list = List::new(items);
     list_state.select(model.selected);
+    if let Some(selected) = model.selected {
+        let height = list_area.height as usize;
+        let last_top = rows.len().saturating_sub(height);
+        *list_state.offset_mut() = selected.saturating_sub(height / 2).min(last_top);
+    }
     frame.render_stateful_widget(list, list_area, list_state);
+
+    // Sticky file/hunk heading: overlaid on the list's top rows once the real
+    // ones have scrolled off. `offset` is only final after the list was
+    // drawn, hence after `render_stateful_widget`.
+    let pinned = view::sticky_rows(&rows, list_state.offset(), model.selected);
+    for (slot, &index) in pinned.iter().enumerate() {
+        let (line, style) = view::row_line(
+            &rows[index],
+            theme,
+            gutter,
+            false,
+            list_area.width as usize,
+            margin,
+        );
+        let area = ratatui::layout::Rect {
+            y: list_area.y + slot as u16,
+            height: 1,
+            ..list_area
+        };
+        frame.render_widget(ratatui::widgets::Clear, area);
+        frame.render_widget(
+            Paragraph::new(view::scroll_line(line, hscroll)).style(style),
+            area,
+        );
+    }
 
     frame.render_widget(
         Paragraph::new(status_lines(model, theme, status_height)),
@@ -381,6 +411,7 @@ mod tests {
             selected: None,
             region: Vec::new(),
             refine_hunks: true,
+            syntax_highlight: false,
             status: StatusLine::Hints,
             modal: None,
         }
@@ -454,6 +485,7 @@ mod tests {
             selected: None,
             region: Vec::new(),
             refine_hunks: true,
+            syntax_highlight: false,
             status: StatusLine::Hints,
             modal: None,
         };
@@ -617,17 +649,10 @@ hint: pull first",
         assert_eq!(status_lines(&fine, &theme, 1)[0].spans[0].style.fg, None);
     }
 
-    /// A far jump into a long buffer scrolls the minimum needed to bring
-    /// the selection into view - the landed-on row ends up at the bottom
-    /// edge of the list, not forced toward the middle. Real Doom Emacs
-    /// doesn't recentre on ordinary movement either (`scroll-conservatively
-    /// 10` / `scroll-margin 0`, checked against
-    /// `~/.config/emacs/lisp/doom-emacs.el`) - reported as "the highlighted
-    /// line jumps around" when wagit forced centring instead. This would
-    /// fail under a `scroll_padding` set to anything close to half the
-    /// list's height, which is what the previous code did.
+    /// The selection sits on the list's middle row wherever it is, however
+    /// far the jump - not at the bottom edge, as minimal scroll would leave it.
     #[test]
-    fn a_far_jump_lands_the_selection_at_the_bottom_edge_not_centred() {
+    fn a_far_jump_lands_the_selection_on_the_middle_row() {
         let rows: Vec<Node> = (0..100)
             .map(|i| Node::GraphLine {
                 graph: format!("{i}").into(),
@@ -641,6 +666,7 @@ hint: pull first",
             selected: Some(50),
             region: Vec::new(),
             refine_hunks: true,
+            syntax_highlight: false,
             status: StatusLine::Hints,
             modal: None,
         };
@@ -657,22 +683,73 @@ hint: pull first",
 
         // header_height 2 (one status line + the blank separator) + status
         // height 1 leaves a 17-row list area; row 50 landing at its bottom
-        // edge means offset 34 (rows 34..=50 visible). Centring would have
-        // put it mid-window instead (offset ~42).
+        // edge would be offset 34; centred is 50 - 17 / 2 = 42.
         assert_eq!(
             list_state.offset(),
-            34,
-            "minimal scroll should land the selection at the bottom edge"
+            42,
+            "the selection should land on the middle row"
         );
+    }
+
+    /// Scrolled deep into a file, the file's own heading is drawn over the
+    /// list's top row. Control: the same buffer unscrolled shows it natively.
+    #[test]
+    fn a_scrolled_file_keeps_its_heading_on_the_top_row() {
+        use wagit_domain::types::ChangeKind;
+        let mut rows = vec![Node::File {
+            path: "pinned.txt".into(),
+            kind: ChangeKind::Modified,
+            old_path: None,
+            merge_status: None,
+            foldable: true,
+        }];
+        rows.extend((0..80).map(|i| Node::DiffLine {
+            path: "pinned.txt".into(),
+            hunk_index: 0,
+            kind: wagit_view::node::LineKind::Context,
+            text: format!("body {i}"),
+            old_lineno: Some(i + 1),
+            new_lineno: Some(i + 1),
+        }));
+        let branch = branch();
+        let theme = crate::theme::default_theme();
+        let top_row = |selected: usize| {
+            let view = View {
+                margin: None,
+                header: Header::Status(&branch),
+                rows: &rows,
+                selected: Some(selected),
+                region: Vec::new(),
+                refine_hunks: true,
+                syntax_highlight: false,
+                status: StatusLine::Hints,
+                modal: None,
+            };
+            let mut list_state = ListState::default();
+            let mut terminal = Terminal::new(TestBackend::new(40, 20)).unwrap();
+            terminal
+                .draw(|frame| {
+                    render(frame, &view, &theme, &mut list_state);
+                })
+                .unwrap();
+            let buffer = terminal.backend().buffer().clone();
+            // list starts below the 2-row header
+            (0..40)
+                .map(|x| buffer[(x, 2)].symbol().to_string())
+                .collect::<String>()
+        };
+
+        assert!(top_row(0).contains("pinned.txt"), "control: unscrolled");
+        assert!(top_row(70).contains("pinned.txt"), "pinned while scrolled");
     }
 
     /// The right edge of the footer's own first line carries Emacs' `%p`
     /// (#154) - drawn as a percentage here because the same 100-row,
-    /// offset-34 scroll the test above already established is neither at
-    /// the top nor the bottom: `(34 * 100) / 100 == 34`.
+    /// offset-42 scroll the test above already established is neither at
+    /// the top nor the bottom: `(42 * 100) / 100 == 42`.
     ///
     /// Read off the buffer's own cells at the footer's row, not merely
-    /// `.contains("34%")` on the whole frame - a marker landing in the
+    /// `.contains("42%")` on the whole frame - a marker landing in the
     /// wrong place, or duplicated, would still satisfy a bare substring
     /// check.
     #[test]
@@ -690,6 +767,7 @@ hint: pull first",
             selected: Some(50),
             region: Vec::new(),
             refine_hunks: true,
+            syntax_highlight: false,
             status: StatusLine::Hints,
             modal: None,
         };
@@ -714,7 +792,7 @@ hint: pull first",
             .map(|x| buffer[(x, footer_row)].symbol())
             .collect();
         assert!(
-            text.trim_end().ends_with("34%"),
+            text.trim_end().ends_with("42%"),
             "expected the marker flush to the right edge: {text:?}"
         );
     }
@@ -738,6 +816,7 @@ hint: pull first",
             selected: Some(50),
             region: Vec::new(),
             refine_hunks: true,
+            syntax_highlight: false,
             status: StatusLine::Hints,
             modal: None,
         };
@@ -763,7 +842,7 @@ hint: pull first",
             "the error still opens the line: {text:?}"
         );
         assert!(
-            text.trim_end().ends_with("34%"),
+            text.trim_end().ends_with("42%"),
             "and the marker still closes it: {text:?}"
         );
     }
@@ -802,6 +881,7 @@ hint: pull first",
                 selected: None,
                 region,
                 refine_hunks: true,
+                syntax_highlight: false,
                 status: StatusLine::Hints,
                 modal: None,
             };
@@ -870,6 +950,7 @@ hint: pull first",
             selected: Some(0),
             region: Vec::new(),
             refine_hunks: true,
+            syntax_highlight: false,
             status: StatusLine::Hints,
             modal: None,
         };
@@ -937,6 +1018,7 @@ hint: pull first",
                 selected: Some(selected),
                 region: Vec::new(),
                 refine_hunks: true,
+                syntax_highlight: false,
                 status: StatusLine::Hints,
                 modal: None,
             };
@@ -997,6 +1079,7 @@ hint: pull first",
             selected: Some(0),
             region: Vec::new(),
             refine_hunks: true,
+            syntax_highlight: false,
             status: StatusLine::Hints,
             modal: None,
         };

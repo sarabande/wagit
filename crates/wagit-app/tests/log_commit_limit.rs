@@ -278,10 +278,10 @@ fn an_unlimited_log_survives_the_refresh_popups_own_g() {
 /// `L` is seeded from the buffer unconditionally; `l` is seeded from
 /// `magit-log--get-value`'s clause 1 - the showing buffer's own arguments
 /// - and falls through to the mode defaults when there is no such buffer.
-/// So the same unset `-n` has to cross a *second* pair of boundaries, and
-/// the popup builder applies `DEFAULT_VALUES` (`-n256`) before
-/// `with_options`, which is exactly the order that would put the limit
-/// back if the two were swapped.
+///   So the same unset `-n` has to cross a *second* pair of boundaries, and
+///   the popup builder applies `DEFAULT_VALUES` (`-n256`) before
+///   `with_options`, which is exactly the order that would put the limit
+///   back if the two were swapped.
 #[test]
 fn an_unlimited_log_survives_the_log_popups_own_cascade() {
     let repo = six_commits();

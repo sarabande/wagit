@@ -113,7 +113,7 @@ fn repo() -> tempfile::TempDir {
 /// Opens `l`, turns `-d` (`--decorate`, on by default) off, and runs the
 /// log - leaving a log buffer whose arguments differ from the defaults in
 /// one visible way.
-fn log_without_decorations(driver: &mut TestDriver, app: &mut App, repo: &std::path::Path) {
+fn log_without_decorations(driver: &mut TestDriver, app: &mut App, _repo: &std::path::Path) {
     app.open_log_menu();
     assert!(switch_on(app, "-d"), "`--decorate` is a default");
     driver.press(app, key('-'));

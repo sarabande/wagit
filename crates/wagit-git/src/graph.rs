@@ -205,12 +205,12 @@ pub fn parse(text: &str, signed: bool, decorate: impl Fn(&str) -> Option<String>
 /// `get-text-property` for both `face` and `font-lock-face`, carries
 /// *neither* on any of `diff --git`/`index`/`---`/`+++`/`@@`/`-old`/`+new`
 /// - even though a bare `git log --graph --color --patch` piped to a file
-/// shows every one of those lines wrapped in real SGR escapes (git's bare
-/// `--color` forces `always`, tty or not). So magit's own rendering
-/// strips them here too, for whatever reason it takes the raw-insert
-/// branch at all: nothing above `body_line` is meant to see graph-lane
-/// colour *or* diff-content colour on one of its lines, and slicing at a
-/// character count through an escape would cut one in half regardless.
+///   shows every one of those lines wrapped in real SGR escapes (git's bare
+///   `--color` forces `always`, tty or not). So magit's own rendering
+///   strips them here too, for whatever reason it takes the raw-insert
+///   branch at all: nothing above `body_line` is meant to see graph-lane
+///   colour *or* diff-content colour on one of its lines, and slicing at a
+///   character count through an escape would cut one in half regardless.
 fn body_line(line: &str, lanes: usize) -> LogEntry {
     let plain = strip_escapes(line);
     let split = plain

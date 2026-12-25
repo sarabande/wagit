@@ -20,7 +20,7 @@
 
 mod support;
 
-use support::{TestDriver, init_repo, new_driver, run};
+use support::{init_repo, new_driver, run};
 
 use wagit_app::{App, Key, KeyCode};
 use wagit_domain::service::prelude::*;

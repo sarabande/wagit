@@ -104,7 +104,6 @@ fn staged(repo: &std::path::Path) -> String {
 fn the_system_row_is_dim_until_core_excludesfile_is_set() {
     let repo = init_repo();
     let mut app = new_app(repo.path());
-    let mut driver = new_driver(repo.path());
     app.open_gitignore_transient();
 
     let (help, enabled) = row(&app, "g");

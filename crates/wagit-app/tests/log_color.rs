@@ -20,7 +20,7 @@
 
 mod support;
 
-use support::{TestDriver, init_repo, new_driver, run};
+use support::{init_repo, new_driver, run};
 
 use wagit_app::{App, Key, KeyCode};
 use wagit_domain::service::prelude::*;
@@ -64,7 +64,6 @@ fn coloured_runs(app: &App) -> Vec<(String, Option<u8>)> {
 
 fn log_with(repo: &std::path::Path, args: LogArgs) -> App {
     let mut app = new_app(repo);
-    let mut driver = new_driver(repo);
     app.open_log_with(args, false).expect("open the log");
     app
 }

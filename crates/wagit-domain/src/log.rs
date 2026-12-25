@@ -283,10 +283,10 @@ mod tests {
     /// Emacs does this in bignums and `usize` does not. `-n` is a free-text
     /// value option, so a limit one press away from overflowing is typeable
     /// - and the two things Rust does by itself are both wrong: a debug
-    /// build panics, and a release build *wraps* to an even larger-looking
-    /// but smaller number, silently. Saturating is the divergence, stated
-    /// rather than discovered: git is handed a count no repository reaches
-    /// either way.
+    ///   build panics, and a release build *wraps* to an even larger-looking
+    ///   but smaller number, silently. Saturating is the divergence, stated
+    ///   rather than discovered: git is handed a count no repository reaches
+    ///   either way.
     #[test]
     fn doubling_saturates_rather_than_panicking_or_wrapping() {
         assert_eq!(

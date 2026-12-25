@@ -65,15 +65,11 @@ fn both_popups_offer_the_edit_switch_now() {
     let repo = init_repo();
 
     let mut app = new_app(repo.path());
-
-    let mut driver = new_driver(repo.path());
     app.open_cherry_pick_transient();
     let e = switches(&app).into_iter().find(|(c, ..)| *c == "-e");
     assert_eq!(e, Some(("-e", true, false)), "cherry-pick: offered, off");
 
     let mut app = new_app(repo.path());
-
-    let mut driver = new_driver(repo.path());
     app.open_revert_transient();
     let found = switches(&app);
     assert_eq!(

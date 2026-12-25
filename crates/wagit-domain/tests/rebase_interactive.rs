@@ -266,7 +266,7 @@ impl StatusOps for FakeService {
         &self,
         _revs: &[String],
     ) -> Result<Vec<Option<wagit_domain::types::ShortStat>>, GitError> {
-        { unreachable!("not exercised by this test file") }
+        unreachable!("not exercised by this test file")
     }
     fn reflog_entries(
         &self,

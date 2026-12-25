@@ -66,12 +66,12 @@ mod tests {
         let text = "commit abc123\n\
                      gpg: Signature made Mon 31 Aug 2026\n\
                      gpg:                using EDDSA key ABCD\n\
-                     gpg: Good signature from \"Wagit Test <t@e.com>\" [ultimate]\n\
+                     gpg: Good signature from \"Wagit Test <t@example.com>\" [ultimate]\n\
                      Author: a <a@b.c>\n";
         let block = parse(text).expect("a signature block");
         assert_eq!(
             block.heading,
-            "gpg: Good signature from \"Wagit Test <t@e.com>\" [ultimate]"
+            "gpg: Good signature from \"Wagit Test <t@example.com>\" [ultimate]"
         );
         assert!(block.good);
         assert_eq!(
@@ -79,7 +79,7 @@ mod tests {
             vec![
                 "gpg: Signature made Mon 31 Aug 2026",
                 "gpg:                using EDDSA key ABCD",
-                "gpg: Good signature from \"Wagit Test <t@e.com>\" [ultimate]",
+                "gpg: Good signature from \"Wagit Test <t@example.com>\" [ultimate]",
             ]
         );
     }
@@ -108,11 +108,11 @@ mod tests {
     #[test]
     fn an_unrecognised_gpg_message_falls_back_to_the_first_line_and_is_not_good() {
         let text = "commit abc123\n\
-                     gpg: BAD signature from \"Wagit Test <t@e.com>\"\n";
+                     gpg: BAD signature from \"Wagit Test <t@example.com>\"\n";
         let block = parse(text).expect("a signature block");
         assert_eq!(
             block.heading,
-            "gpg: BAD signature from \"Wagit Test <t@e.com>\""
+            "gpg: BAD signature from \"Wagit Test <t@example.com>\""
         );
         assert!(!block.good);
     }
@@ -128,12 +128,12 @@ mod tests {
     fn the_heading_is_the_matching_line_not_merely_the_first_one() {
         let text = "commit abc123\n\
                      gpg: Signature made Mon 31 Aug 2026\n\
-                     gpg: Good signature from \"Wagit Test <t@e.com>\" [ultimate]\n\
+                     gpg: Good signature from \"Wagit Test <t@example.com>\" [ultimate]\n\
                      gpg:                using EDDSA key ABCD\n";
         let block = parse(text).expect("a signature block");
         assert_eq!(
             block.heading,
-            "gpg: Good signature from \"Wagit Test <t@e.com>\" [ultimate]"
+            "gpg: Good signature from \"Wagit Test <t@example.com>\" [ultimate]"
         );
     }
 }

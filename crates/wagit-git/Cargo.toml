@@ -12,6 +12,7 @@ categories = ["command-line-utilities", "development-tools"]
 gix = "0.86"
 imara-diff = "0.2"
 wagit-domain = { path = "../wagit-domain", version = "0.1.0" }
+tracing = "0.1"
 
 [dev-dependencies]
 tempfile = "3"

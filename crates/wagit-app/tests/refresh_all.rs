@@ -344,7 +344,6 @@ fn refresh_all_updates_a_stashes_buffer_that_is_not_showing() {
 fn refresh_all_is_a_no_op_when_nothing_has_been_opened() {
     let repo = init_repo();
     let mut app = new_app(repo.path());
-    let mut driver = new_driver(repo.path());
 
     app.refresh_all()
         .expect("nothing has been opened, so there is nothing to re-read");

@@ -161,7 +161,6 @@ fn current_branch(repo: &std::path::Path) -> String {
 fn commit_transient_opens_with_no_target_when_cursor_is_not_on_a_commit() {
     let repo = init_repo();
     let mut app = new_app(repo.path());
-    let mut driver = new_driver(repo.path());
 
     app.open_commit_transient();
     assert!(
@@ -330,7 +329,6 @@ fn the_bisect_popup_swaps_its_whole_action_set_once_a_session_starts() {
         );
     }
     let mut app = new_app(repo.path());
-    let mut driver = new_driver(repo.path());
 
     app.open_bisect_transient();
     let idle: Vec<&'static str> = action_rows(&app).into_iter().map(|(k, ..)| k).collect();
@@ -562,7 +560,6 @@ fn the_gitignore_prompt_is_prefilled_with_the_file_at_point() {
 fn the_diff_popups_context_option_opens_unset() {
     let repo = init_repo();
     let mut app = new_app(repo.path());
-    let mut driver = new_driver(repo.path());
 
     app.open_diff_transient();
 
@@ -580,7 +577,6 @@ fn the_diff_popups_context_option_opens_unset() {
 fn the_log_popups_limit_option_shows_the_value_it_holds() {
     let repo = init_repo();
     let mut app = new_app(repo.path());
-    let mut driver = new_driver(repo.path());
 
     app.open_log_menu();
 
@@ -807,7 +803,6 @@ fn pressing_diff_in_the_dispatch_popup_opens_the_diff_transient() {
 fn help_modal_is_a_real_magit_dispatch_popup_with_unimplemented_rows_marked() {
     let repo = init_repo();
     let mut app = new_app(repo.path());
-    let mut driver = new_driver(repo.path());
     app.open_help();
     // `?` is a real magit-dispatch popup now: rows wagit implements (like
     // Commit) render plainly, rows it doesn't (like Ediff) are still
@@ -862,7 +857,6 @@ fn pressing_an_unimplemented_dispatch_row_does_nothing() {
 fn commit_transient_grouped_view_has_the_four_named_columns() {
     let repo = init_repo();
     let mut app = new_app(repo.path());
-    let mut driver = new_driver(repo.path());
     app.open_commit_transient();
 
     let titles = group_titles(&app);
@@ -874,7 +868,6 @@ fn push_transient_names_the_current_branch_in_its_group_header() {
     let repo = init_repo();
     run(repo.path(), &["checkout", "-q", "-b", "feature-x"]);
     let mut app = new_app(repo.path());
-    let mut driver = new_driver(repo.path());
     app.open_push_transient();
 
     let titles = group_titles(&app);
@@ -1105,7 +1098,6 @@ fn a_failing_git_command_is_reported_instead_of_killing_the_app() {
 fn the_fetch_popup_matches_magits_own_layout() {
     let repo = init_repo();
     let mut app = new_app(repo.path());
-    let mut driver = new_driver(repo.path());
     app.open_fetch_transient();
 
     assert_eq!(transient_title(&app), Some("Fetch"));
@@ -1155,7 +1147,6 @@ fn the_fetch_popup_matches_magits_own_layout() {
 fn the_pull_popup_matches_magits_own_layout_and_names_the_branch() {
     let repo = init_repo();
     let mut app = new_app(repo.path());
-    let mut driver = new_driver(repo.path());
     app.open_pull_transient();
 
     assert_eq!(transient_title(&app), Some("Pull"));
@@ -1241,7 +1232,6 @@ fn the_dispatch_popup_reaches_fetch_and_pull() {
 fn no_action_row_leaks_an_unsubstituted_subject_placeholder() {
     let repo = init_repo();
     let mut app = new_app(repo.path());
-    let mut driver = new_driver(repo.path());
 
     for open in [
         (|a: &mut App| a.open_fetch_transient()) as fn(&mut App),
@@ -1268,7 +1258,6 @@ fn no_action_row_leaks_an_unsubstituted_subject_placeholder() {
 fn the_merge_popup_at_rest_matches_magits_layout() {
     let repo = init_repo();
     let mut app = new_app(repo.path());
-    let mut driver = new_driver(repo.path());
     app.open_merge_transient();
 
     assert_eq!(transient_title(&app), Some("Merge"));
@@ -1332,8 +1321,6 @@ fn the_merge_popup_mid_merge_offers_only_committing_and_aborting() {
         .expect("conflicting merge");
 
     let mut app = new_app(repo.path());
-
-    let mut driver = new_driver(repo.path());
     app.open_merge_transient();
 
     let rows = action_rows(&app);
@@ -1897,7 +1884,6 @@ fn tab_folds_one_process_entrys_output_away() {
 fn the_push_popup_can_push_tags() {
     let repo = init_repo();
     let mut app = new_app(repo.path());
-    let mut driver = new_driver(repo.path());
     app.open_push_transient();
 
     let switches = switch_rows(&app);
@@ -2072,7 +2058,6 @@ fn the_stash_popups_format_patch_row_writes_the_stashs_own_diff() {
 fn the_reset_popup_matches_magits_layout() {
     let repo = init_repo();
     let mut app = new_app(repo.path());
-    let mut driver = new_driver(repo.path());
     app.open_reset_transient();
 
     assert_eq!(transient_title(&app), Some("Reset"));
@@ -4578,7 +4563,6 @@ fn configuring_a_non_current_remote_reads_and_writes_that_remote() {
 fn the_branch_popups_configure_rows_match_magits_layout() {
     let repo = init_repo();
     let mut app = new_app(repo.path());
-    let mut driver = new_driver(repo.path());
     app.open_branch_transient();
 
     assert_eq!(
@@ -5215,7 +5199,6 @@ fn no_dispatch_row_is_dimmed_for_a_key_the_keymap_actually_binds() {
     let repo = init_repo();
     for buffer in ["status", "log"] {
         let mut app = new_app(repo.path());
-        let mut driver = new_driver(repo.path());
         if buffer == "log" {
             app.open_log().expect("open_log");
             assert!(matches!(app.view().header, wagit_view::Header::Log { .. }));
@@ -5291,7 +5274,6 @@ fn every_enabled_dispatch_row_is_actually_routed() {
 
     let live: Vec<(&'static str, String)> = {
         let mut app = new_app(repo.path());
-        let mut driver = new_driver(repo.path());
         app.open_help();
         action_rows(&app)
             .into_iter()
@@ -5542,7 +5524,6 @@ fn the_cone_mode_refusal_reaches_the_status_row() {
 fn the_commit_popup_lists_every_row_magit_shows_and_no_others() {
     let repo = init_repo();
     let mut app = new_app(repo.path());
-    let mut driver = new_driver(repo.path());
     // The Edit/Edit-and-rebase columns are gated on a commit at point, and
     // `R` "Reword past" is one of them - so its absence is only provable
     // with the cursor actually on a commit.
@@ -5577,7 +5558,6 @@ fn the_commit_popup_lists_every_row_magit_shows_and_no_others() {
 fn the_log_popup_lists_every_row_magit_shows_and_no_others() {
     let repo = init_repo();
     let mut app = new_app(repo.path());
-    let mut driver = new_driver(repo.path());
     app.open_log_menu();
 
     let rows = action_rows(&app);
@@ -6515,7 +6495,6 @@ fn ref_exists(repo: &std::path::Path, refname: &str) -> bool {
 fn the_commit_popup_lists_every_switch_magit_shows() {
     let repo = init_repo();
     let mut app = new_app(repo.path());
-    let mut driver = new_driver(repo.path());
     app.open_commit_transient();
 
     let switches = switch_rows(&app);
@@ -9371,7 +9350,6 @@ fn spinning_off_onto_a_name_already_taken_says_so_without_blaming_git() {
 fn the_diff_popup_partitions_its_switches_into_a_named_live_set() {
     let repo = init_repo();
     let mut app = new_app(repo.path());
-    let mut driver = new_driver(repo.path());
     app.open_diff_transient();
 
     let switches = switch_rows(&app);
@@ -9841,7 +9819,6 @@ fn the_log_refresh_popup_partitions_its_rows_into_a_named_live_set() {
 fn the_log_popup_partitions_its_switches_into_a_named_live_set() {
     let repo = init_repo();
     let mut app = new_app(repo.path());
-    let mut driver = new_driver(repo.path());
     app.open_log_menu();
 
     let switches = switch_rows(&app);
@@ -9873,7 +9850,6 @@ fn the_log_popup_partitions_its_switches_into_a_named_live_set() {
 fn the_log_popup_partitions_its_rows_into_a_named_live_set() {
     let repo = init_repo();
     let mut app = new_app(repo.path());
-    let mut driver = new_driver(repo.path());
     app.open_log_menu();
 
     let dim: Vec<&str> = action_rows(&app)

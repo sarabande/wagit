@@ -41,7 +41,6 @@ fn new_app(repo_path: &std::path::Path) -> App {
 fn q_is_wired_to_an_action_that_quits() {
     let repo = init_repo();
     let mut app = new_app(repo.path());
-    let mut driver = new_driver(repo.path());
 
     let quit = KEYMAP_ACTIONS
         .iter()
@@ -101,8 +100,6 @@ fn tab_on_a_commit_does_nothing() {
     run(repo.path(), &["commit", "-q", "-am", "second commit"]);
 
     let mut app = new_app(repo.path());
-
-    let mut driver = new_driver(repo.path());
     // Recent commits is expanded by default (Magit's status-buffer
     // default), so the commit row is already visible - no toggle needed.
     let commit_row = (0..app.nodes().len())
@@ -119,16 +116,15 @@ fn tab_on_a_commit_does_nothing() {
     );
 }
 
-/// `RET` on a row magit binds nothing to stays inert. A working-tree file
-/// is magit's `magit-diff-visit-file`, which visits the index or HEAD
-/// *blob* rather than the worktree file - wagit cannot match that exactly,
-/// so the row is left unbound rather than approximated.
+/// `RET` on a working-tree file opens an *editor* (#180, see
+/// `visit_file.rs`), never a diff buffer: it must not be mistaken for the
+/// commit/ref/section visits. This only queues the editor job - nothing
+/// runs without a `Driver` - so no real editor starts here.
 #[test]
-fn visit_on_a_non_commit_row_does_nothing() {
+fn visit_on_a_file_row_opens_no_diff_buffer() {
     let repo = init_repo();
     std::fs::write(repo.path().join("committed.txt"), "dirty\n").unwrap();
     let mut app = new_app(repo.path());
-    let mut driver = new_driver(repo.path());
 
     let file_row = app
         .nodes()
@@ -202,8 +198,6 @@ fn toggle_all_opens_everything_then_closes_everything() {
     std::fs::write(repo.path().join("committed.txt"), "line1\nCHANGED\nline3\n").unwrap();
 
     let mut app = new_app(repo.path());
-
-    let mut driver = new_driver(repo.path());
 
     // Nothing folds by default (Magit's default): committed.txt's row and
     // its hunk header are both visible without any toggling.
@@ -316,8 +310,6 @@ fn move_next_never_stops_on_a_diff_line_and_reaches_the_next_file() {
 
     let mut app = new_app(repo.path());
 
-    let mut driver = new_driver(repo.path());
-
     // committed.txt's hunk is expanded by default (Magit's default) - land
     // on its diff line (not a navigable stop - diff lines are hunk body,
     // not sections of their own), then n should land on the next section:
@@ -347,8 +339,6 @@ fn move_next_walks_hunk_to_hunk_within_a_file_before_the_next_file() {
     std::fs::write(repo.path().join("committed.txt"), changed.join("\n") + "\n").unwrap();
 
     let mut app = new_app(repo.path());
-
-    let mut driver = new_driver(repo.path());
     // committed.txt's hunks are expanded by default (Magit's default).
     let hunk_indices: Vec<usize> = (0..app.nodes().len())
         .filter(|&i| matches!(app.nodes()[i], Node::Hunk { .. }))
@@ -378,8 +368,6 @@ fn move_sibling_steps_hunk_to_hunk_then_climbs_out_of_the_group() {
     std::fs::write(repo.path().join("committed.txt"), changed.join("\n") + "\n").unwrap();
 
     let mut app = new_app(repo.path());
-
-    let mut driver = new_driver(repo.path());
     // committed.txt's hunks are expanded by default (Magit's default).
     let hunk_indices: Vec<usize> = (0..app.nodes().len())
         .filter(|&i| matches!(app.nodes()[i], Node::Hunk { .. }))
@@ -508,7 +496,7 @@ fn a_hunk_fold_survives_an_earlier_hunk_being_staged_away() {
         _ => unreachable!(),
     };
     app.select(hunks[1]);
-    app.toggle();
+    app.toggle().expect("toggle");
 
     app.select(hunks[0]);
     app.stage().expect("stage the first hunk");
@@ -537,7 +525,7 @@ fn staging_a_folded_hunk_still_stages_the_whole_hunk() {
         .find(|&i| matches!(app.nodes()[i], Node::Hunk { .. }))
         .expect("a hunk row");
     app.select(hunk);
-    app.toggle();
+    app.toggle().expect("toggle");
     assert!(
         !matches!(app.nodes().get(hunk + 1), Some(Node::DiffLine { .. })),
         "folded first"
@@ -691,8 +679,6 @@ fn move_sibling_on_a_lone_file_descends_into_its_own_hunks() {
 
     let mut app = new_app(repo.path());
 
-    let mut driver = new_driver(repo.path());
-
     // committed.txt is unstaged, second.txt is staged, and each is alone in
     // its section. Expanded, `alt+n` from committed.txt takes the next
     // visible section, which is that file's own first hunk.
@@ -721,7 +707,6 @@ fn move_sibling_on_a_lone_file_descends_into_its_own_hunks() {
 fn refresh_picks_up_a_change_made_outside_the_app() {
     let repo = init_repo();
     let mut app = new_app(repo.path());
-    let mut driver = new_driver(repo.path());
     assert_eq!(app.nodes().len(), 2);
 
     std::fs::write(repo.path().join("new_file.txt"), "hi\n").unwrap();
@@ -742,8 +727,6 @@ fn stage_key_on_an_untracked_file_stages_it() {
     std::fs::write(repo.path().join("new_file.txt"), "hi\n").unwrap();
 
     let mut app = new_app(repo.path());
-
-    let mut driver = new_driver(repo.path());
     app.select(file_row_index(&app, "new_file.txt"));
     app.stage().expect("stage");
 
@@ -757,8 +740,6 @@ fn stage_key_on_an_unstaged_file_stages_it() {
     std::fs::write(repo.path().join("committed.txt"), "line1\nCHANGED\nline3\n").unwrap();
 
     let mut app = new_app(repo.path());
-
-    let mut driver = new_driver(repo.path());
     app.select(file_row_index(&app, "committed.txt"));
     app.stage().expect("stage");
 
@@ -773,8 +754,6 @@ fn unstage_key_on_a_staged_file_unstages_it() {
     run(repo.path(), &["add", "committed.txt"]);
 
     let mut app = new_app(repo.path());
-
-    let mut driver = new_driver(repo.path());
     app.select(file_row_index(&app, "committed.txt"));
     app.unstage().expect("unstage");
 
@@ -832,8 +811,6 @@ fn stage_key_on_a_hunk_stages_only_that_hunk() {
     std::fs::write(repo.path().join("committed.txt"), changed.join("\n") + "\n").unwrap();
 
     let mut app = new_app(repo.path());
-
-    let mut driver = new_driver(repo.path());
     app.select(hunk_row_index(&app, "committed.txt"));
     app.stage().expect("stage");
 
@@ -951,8 +928,6 @@ fn stage_hunk_stages_a_change_to_the_last_line_of_a_file_that_ends_mid_line() {
     ends_mid_line(repo.path());
 
     let mut app = new_app(repo.path());
-
-    let mut driver = new_driver(repo.path());
     app.select(hunk_row_index(&app, "committed.txt"));
     app.stage().expect("stage");
 
@@ -981,8 +956,6 @@ fn unstage_hunk_unstages_a_change_to_the_last_line_of_a_file_that_ends_mid_line(
     assert_eq!(porcelain(repo.path()).trim_end(), "M  committed.txt");
 
     let mut app = new_app(repo.path());
-
-    let mut driver = new_driver(repo.path());
     app.select(hunk_row_index(&app, "committed.txt"));
     app.unstage().expect("unstage");
 
@@ -1035,8 +1008,6 @@ fn stage_hunk_stages_a_worktree_deletion() {
     );
 
     let mut app = new_app(repo.path());
-
-    let mut driver = new_driver(repo.path());
     app.select(hunk_row_index(&app, "committed.txt"));
     app.stage().expect("stage");
 
@@ -1064,8 +1035,6 @@ fn unstage_hunk_unstages_a_newly_added_file() {
     );
 
     let mut app = new_app(repo.path());
-
-    let mut driver = new_driver(repo.path());
     app.select(hunk_row_index(&app, "brand-new.txt"));
     app.unstage().expect("unstage");
 
@@ -1087,8 +1056,6 @@ fn move_line_steps_one_row_at_a_time_and_can_land_on_a_diff_line() {
     std::fs::write(repo.path().join("committed.txt"), "line1\nCHANGED\nline3\n").unwrap();
 
     let mut app = new_app(repo.path());
-
-    let mut driver = new_driver(repo.path());
     let hunk_index = hunk_row_index(&app, "committed.txt");
     app.select(hunk_index);
 
@@ -1107,7 +1074,6 @@ fn move_line_steps_one_row_at_a_time_and_can_land_on_a_diff_line() {
 fn move_line_stops_at_the_first_and_last_row_without_wrapping() {
     let repo = init_repo();
     let mut app = new_app(repo.path());
-    let mut driver = new_driver(repo.path());
     let last = app.nodes().len() - 1;
 
     app.select(0);
@@ -1132,8 +1098,6 @@ fn move_page_advances_by_the_last_rendered_list_height() {
     std::fs::write(repo.path().join("committed.txt"), changed.join("\n") + "\n").unwrap();
 
     let mut app = new_app(repo.path());
-
-    let mut driver = new_driver(repo.path());
     let last = app.nodes().len() - 1;
     assert!(last >= 3, "test repo needs enough rows to exercise paging");
 
@@ -1151,7 +1115,6 @@ fn move_page_advances_by_the_last_rendered_list_height() {
 fn move_page_clamps_to_the_last_row_instead_of_overshooting() {
     let repo = init_repo();
     let mut app = new_app(repo.path());
-    let mut driver = new_driver(repo.path());
     let last = app.nodes().len() - 1;
 
     app.set_list_height(1000);
@@ -1223,8 +1186,6 @@ fn staging_a_resolved_conflict_leaves_it_only_under_staged() {
     .unwrap();
 
     let mut app = new_app(repo.path());
-
-    let mut driver = new_driver(repo.path());
     app.select(file_row_index(&app, "committed.txt"));
     app.stage().expect("stage");
 
@@ -1254,8 +1215,6 @@ fn stage_key_on_a_section_header_stages_every_file_in_that_section() {
     std::fs::write(repo.path().join("second.txt"), "two\n").unwrap();
 
     let mut app = new_app(repo.path());
-
-    let mut driver = new_driver(repo.path());
     app.select(header_index(&app, SectionKind::Unstaged));
     app.stage().expect("stage the section");
 
@@ -1278,8 +1237,6 @@ fn stage_key_on_the_untracked_header_stages_every_untracked_file() {
     std::fs::write(repo.path().join("b.txt"), "b\n").unwrap();
 
     let mut app = new_app(repo.path());
-
-    let mut driver = new_driver(repo.path());
     app.select(header_index(&app, SectionKind::Untracked));
     app.stage().expect("stage the section");
 
@@ -1294,8 +1251,6 @@ fn unstage_key_on_the_staged_header_unstages_the_whole_section() {
     run(repo.path(), &["add", "committed.txt", "new.txt"]);
 
     let mut app = new_app(repo.path());
-
-    let mut driver = new_driver(repo.path());
     app.select(header_index(&app, SectionKind::Staged));
     app.unstage().expect("unstage the section");
 
@@ -1310,7 +1265,6 @@ fn unstage_key_on_the_staged_header_unstages_the_whole_section() {
 fn stage_key_on_a_non_working_tree_header_does_nothing() {
     let repo = init_repo();
     let mut app = new_app(repo.path());
-    let mut driver = new_driver(repo.path());
     app.select(header_index(&app, SectionKind::RecentCommits));
     app.stage().expect("no-op, not an error");
 }
@@ -1356,8 +1310,6 @@ fn discard_asks_before_touching_anything() {
     std::fs::write(repo.path().join("committed.txt"), "line1\nCHANGED\nline3\n").unwrap();
 
     let mut app = new_app(repo.path());
-
-    let mut driver = new_driver(repo.path());
     app.select(file_row_index(&app, "committed.txt"));
     app.discard().expect("prompt");
 
@@ -1457,8 +1409,6 @@ fn stage_all_stages_tracked_modifications_and_leaves_untracked_alone() {
     std::fs::write(repo.path().join("untracked.txt"), "new\n").unwrap();
 
     let mut app = new_app(repo.path());
-
-    let mut driver = new_driver(repo.path());
     app.stage_all().expect("stage all");
 
     assert_eq!(staged_paths(repo.path()), vec!["committed.txt"]);
@@ -1479,8 +1429,6 @@ fn unstage_all_clears_the_index() {
     run(repo.path(), &["add", "committed.txt", "new.txt"]);
 
     let mut app = new_app(repo.path());
-
-    let mut driver = new_driver(repo.path());
     app.unstage_all().expect("unstage all");
     assert!(staged_paths(repo.path()).is_empty());
 }
@@ -1528,8 +1476,6 @@ fn staging_a_visited_commits_file_row_does_not_stage_the_dirty_file_of_the_same_
     std::fs::write(repo.path().join("committed.txt"), "dirty\n").unwrap();
 
     let mut app = new_app(repo.path());
-
-    let mut driver = new_driver(repo.path());
     let commit_row = app
         .nodes()
         .iter()
@@ -1577,8 +1523,6 @@ fn sibling_motion_walks_a_revision_buffers_files() {
     run(repo.path(), &["commit", "-q", "-am", "touches two files"]);
 
     let mut app = new_app(repo.path());
-
-    let mut driver = new_driver(repo.path());
     let commit_row = app
         .nodes()
         .iter()
@@ -1621,8 +1565,6 @@ fn ret_on_a_stash_shows_its_three_sections() {
     run(repo.path(), &["stash", "push", "-u", "-m", "mixed", "-q"]);
 
     let mut app = new_app(repo.path());
-
-    let mut driver = new_driver(repo.path());
     // Stashes is the one section magit collapses by default.
     let stashes_header = app
         .nodes()
@@ -1672,8 +1614,6 @@ fn a_plain_stash_shows_only_the_unstaged_section() {
     run(repo.path(), &["stash", "push", "-m", "simple", "-q"]);
 
     let mut app = new_app(repo.path());
-
-    let mut driver = new_driver(repo.path());
     let stashes_header = app
         .nodes()
         .iter()
@@ -1725,8 +1665,6 @@ fn ret_opens_a_diff_on_the_working_tree_headers_but_not_the_others() {
 
     let mut app = new_app(repo.path());
 
-    let mut driver = new_driver(repo.path());
-
     let header_of = |app: &App, want: SectionKind| {
         app.nodes()
             .iter()
@@ -1739,7 +1677,6 @@ fn ret_opens_a_diff_on_the_working_tree_headers_but_not_the_others() {
         (SectionKind::Untracked, None),
     ] {
         let mut app = new_app(repo.path());
-        let mut driver = new_driver(repo.path());
         let row = header_of(&app, kind).unwrap_or_else(|| panic!("no {kind:?} header"));
         app.select(row);
         app.visit().expect("visit");
@@ -1846,7 +1783,6 @@ fn ret_on_a_log_section_header_diffs_the_range_that_section_carries() {
         ),
     ] {
         let mut app = new_app(repo.path());
-        let mut driver = new_driver(repo.path());
         let row = app
             .nodes()
             .iter()
@@ -1896,7 +1832,6 @@ fn ret_on_a_log_section_header_diffs_the_range_that_section_carries() {
 fn ret_on_recent_commits_without_an_upstream_refuses_as_magit_does() {
     let repo = init_repo();
     let mut app = new_app(repo.path());
-    let mut driver = new_driver(repo.path());
     let row = app
         .nodes()
         .iter()
@@ -1923,7 +1858,6 @@ fn ret_on_the_unstaged_header_re_reads_rather_than_using_the_snapshot() {
     let repo = init_repo();
     std::fs::write(repo.path().join("committed.txt"), "first\n").unwrap();
     let mut app = new_app(repo.path());
-    let mut driver = new_driver(repo.path());
 
     // Change the file again *after* the snapshot was taken, and without
     // refreshing the buffer.
@@ -2078,4 +2012,53 @@ fn pressing_1_folds_only_the_section_point_is_in() {
         1,
         "and its sibling is untouched - M-1 would have shut this too"
     );
+}
+
+/// `}`/`{` jump file to file and `)`/`(` jump change to change - a run of
+/// added/removed lines counts once, and context lines are never a stop.
+/// Control: the same buffer with plain `n` would stop on hunks, not these.
+#[test]
+fn file_and_change_jumps_skip_context_and_land_on_run_starts() {
+    let repo = init_repo();
+    let lines: Vec<String> = (1..=30).map(|n| format!("line{n}")).collect();
+    std::fs::write(repo.path().join("committed.txt"), lines.join("\n") + "\n").unwrap();
+    run(repo.path(), &["commit", "-q", "-am", "grow the file"]);
+
+    let mut changed = lines.clone();
+    changed[1] = "CHANGED_NEAR_TOP".to_string();
+    changed[2] = "CHANGED_RIGHT_AFTER".to_string(); // same run as the line above
+    changed[25] = "CHANGED_NEAR_BOTTOM".to_string();
+    std::fs::write(repo.path().join("committed.txt"), changed.join("\n") + "\n").unwrap();
+
+    let mut app = new_app(repo.path());
+    let is_change = |n: &Node| {
+        matches!(
+            n,
+            Node::DiffLine {
+                kind: wagit_view::node::LineKind::Add | wagit_view::node::LineKind::Del,
+                ..
+            }
+        )
+    };
+    let run_starts: Vec<usize> = (0..app.nodes().len())
+        .filter(|&i| is_change(&app.nodes()[i]) && (i == 0 || !is_change(&app.nodes()[i - 1])))
+        .collect();
+    assert_eq!(run_starts.len(), 2, "two separated changes, one run each");
+
+    app.select(0);
+    app.move_change(true);
+    assert_eq!(app.selected(), Some(run_starts[0]));
+    app.move_change(true);
+    assert_eq!(app.selected(), Some(run_starts[1]));
+    app.move_change(true);
+    assert_eq!(app.selected(), Some(run_starts[1]), "no wrap at the end");
+    app.move_change(false);
+    assert_eq!(app.selected(), Some(run_starts[0]));
+
+    let file_row = (0..app.nodes().len())
+        .find(|&i| matches!(app.nodes()[i], Node::File { .. }))
+        .unwrap();
+    app.select(run_starts[1]);
+    app.move_file(false);
+    assert_eq!(app.selected(), Some(file_row));
 }

@@ -61,9 +61,15 @@ pub fn run(cwd: &Path, args: &[&str]) {
 /// It cannot open a repository itself: `wagit-app` may not depend on
 /// `wagit-git`, so the factory closure comes from here, where that
 /// dependency is legitimate.
+// Every other integration test file that does `mod support;` uses these
+// two - `driver.rs` itself builds a `Driver`/`RecordingRunner` directly to
+// exercise the protocol, so this file's own compilation never calls them,
+// and `dead_code` only sees one binary at a time.
+#[allow(dead_code)]
 pub type TestDriver =
     Driver<RecordingRunner<fn(&Path) -> Result<Box<dyn GitService>, wagit_domain::GitError>>>;
 
+#[allow(dead_code)]
 pub fn new_driver(repo_path: &Path) -> TestDriver {
     Driver::new(RecordingRunner::new(repo_path, |path| {
         Repository::open(path).map(|repo| Box::new(repo) as Box<dyn GitService>)

@@ -40,6 +40,10 @@ pub enum ActionId {
     VisitModule,
     VisitStash,
     VisitSection,
+    /// `RET` on a file, hunk or diff line (#180, #181) - open the worktree
+    /// file in an editor. Every row of those kinds offers it; whether one
+    /// *answers* is `ContextProvider::editor_target`'s call.
+    VisitFile,
     ApplyStash,
     PopStash,
     DropStash,
@@ -96,6 +100,7 @@ impl ActionId {
         ActionId::VisitModule,
         ActionId::VisitStash,
         ActionId::VisitSection,
+        ActionId::VisitFile,
         ActionId::ApplyStash,
         ActionId::PopStash,
         ActionId::DropStash,
@@ -126,6 +131,7 @@ impl Focus for Node {
             ],
             Node::File { .. } => &[
                 ActionId::Fold,
+                ActionId::VisitFile,
                 ActionId::StageFile,
                 ActionId::UnstageFile,
                 ActionId::DiscardFile,
@@ -152,6 +158,7 @@ impl Focus for Node {
             // treat a line as belonging to its hunk while `TAB` did not
             // would be two notions of where a line lives.
             Node::Hunk { .. } | Node::DiffLine { .. } => &[
+                ActionId::VisitFile,
                 ActionId::StageFile,
                 ActionId::UnstageFile,
                 ActionId::DiscardFile,

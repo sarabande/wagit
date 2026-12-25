@@ -161,6 +161,8 @@ pub struct App {
     /// `magit-diff-toggle-refine-hunk` setq's that variable rather than a
     /// buffer-local one - unlike the margin settings, which are per buffer.
     refine_hunks: bool,
+    /// `wagit.syntax` (#179), read once at start. Not a magit variable.
+    syntax_highlight: bool,
     /// `(get 'magit-log-mode 'magit-log-current-arguments)` and its diff
     /// twin - the session default `L s`/`D s` write and the `l`/`d`
     /// prefixes read back.
@@ -340,6 +342,9 @@ impl App {
     pub fn with_keymap(service: Box<dyn GitService>, keymap: Keymap) -> Result<Self, GitError> {
         let snapshot = crate::snapshot::build_snapshot(service.as_ref())?;
         let outline = Outline::new(&snapshot);
+        let syntax_highlight = service
+            .config_string("wagit.syntax")
+            .is_some_and(|v| matches!(v.trim(), "true" | "on" | "1" | "yes"));
         Ok(App {
             service,
             snapshot,
@@ -356,6 +361,7 @@ impl App {
             process: crate::log_buffer::ProcessBuffer::default(),
             diff: None,
             refine_hunks: true,
+            syntax_highlight,
             log_defaults: None,
             diff_defaults: std::collections::HashMap::new(),
             modal: None,
@@ -1409,17 +1415,13 @@ impl App {
     /// Magit's `L`, `magit-log-refresh` - reachable in three buffers
     /// (#166), told apart by `crate::log_actions::RefreshBuffer`.
     ///
-    /// **`[Arguments]` is log-buffer-only still, and that is a recorded
-    /// gap rather than the whole story it used to be.** Magit's own
-    /// layout carries a *second*, reduced `[Arguments]` group -
-    /// `:if-not-mode magit-log-mode`, five switches (`-n`, order, `-g`,
-    /// `-c`, `-d`) - that edits the status buffer's log sections and the
-    /// log-select buffer's own `LogArgs` outside the log buffer. Wiring
-    /// it up needs the status buffer to gain graph/colour/decoration/
-    /// order/limit parameters its commit sections do not have today - a
-    /// real capability, not a keymap fix, and its own follow-up rather
-    /// than smuggled into this one. `[Margin]` needed no such thing: all
-    /// three buffers already carry a `MarginState`.
+    /// **Outside the log buffer the `[Arguments]` group is the reduced
+    /// five-row one** (`:if-not-mode magit-log-mode`: `-n`, order, `-g`,
+    /// `-c`, `-d`, #168). Log-select edits its own `LogArgs` through it;
+    /// the status buffer's rows are listed dim, because its commit
+    /// sections carry no graph/colour/decoration/order/limit parameters.
+    /// `[Margin]` needed no such thing: all three buffers carry a
+    /// `MarginState`.
     pub fn open_log_refresh(&mut self) {
         use crate::log_actions::RefreshBuffer;
         let (buffer, options) = match self.active {
@@ -1428,7 +1430,10 @@ impl App {
                 crate::log_actions::options_from(&self.log().args),
             ),
             Buffer::Status => (RefreshBuffer::Status, crate::transient::Options::new()),
-            Buffer::LogSelect => (RefreshBuffer::LogSelect, crate::transient::Options::new()),
+            Buffer::LogSelect => (
+                RefreshBuffer::LogSelect,
+                crate::log_actions::options_from(&self.log_select().log.args),
+            ),
             _ => return,
         };
         self.modal = Some(Modal::log_refresh(buffer, options));
@@ -1891,7 +1896,7 @@ impl App {
     ///
     /// `magit-commit-at-point` rather than `magit-branch-or-commit-at-point`
     /// - see [`crate::rebase_actions::Rebasing`] for why the difference
-    /// matters here where it does not for `A`/`V`.
+    ///   matters here where it does not for `A`/`V`.
     pub fn open_rebase_transient(&mut self) {
         let ctx = crate::rebase_actions::Rebasing {
             in_progress: self.service.rebase_in_progress(),
@@ -2721,6 +2726,14 @@ impl App {
     }
     pub fn move_sibling(&mut self, forward: bool) {
         self.with_outline(|outline, ctx| outline.move_sibling(ctx, forward));
+    }
+    /// Jump to the next/previous file row (a wagit extension, not magit).
+    pub fn move_file(&mut self, forward: bool) {
+        self.active_outline_mut().move_file(forward);
+    }
+    /// Jump to the next/previous run of changed lines (a wagit extension).
+    pub fn move_change(&mut self, forward: bool) {
+        self.active_outline_mut().move_change(forward);
     }
     /// `^`, `magit-section-up`.
     pub fn move_parent(&mut self) {

@@ -21,6 +21,7 @@ pub mod sparse;
 pub mod stash;
 pub mod tag;
 pub mod types;
+pub mod visit;
 pub mod wip;
 pub use error::GitError;
 pub use types::*;

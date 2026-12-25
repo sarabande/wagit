@@ -372,7 +372,7 @@ fn entry_from_tree_change(
                 return Ok(Some(gitlink_entry(
                     args,
                     ChangeKind::Added,
-                    &location,
+                    location,
                     None,
                     None,
                     Some(&id.to_string()),
@@ -399,7 +399,7 @@ fn entry_from_tree_change(
                 return Ok(Some(gitlink_entry(
                     args,
                     ChangeKind::Deleted,
-                    &location,
+                    location,
                     None,
                     Some(&id.to_string()),
                     None,
@@ -442,7 +442,7 @@ fn entry_from_tree_change(
                 return Ok(Some(gitlink_entry(
                     args,
                     ChangeKind::Modified,
-                    &location,
+                    location,
                     None,
                     Some(&previous_id.to_string()),
                     Some(&id.to_string()),
@@ -488,8 +488,8 @@ fn entry_from_tree_change(
                 return Ok(Some(gitlink_entry(
                     args,
                     kind,
-                    &location,
-                    Some(&source_location),
+                    location,
+                    Some(source_location),
                     Some(&source_id.to_string()),
                     Some(&id.to_string()),
                 )));

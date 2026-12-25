@@ -50,7 +50,7 @@ fn body(app: &App) -> Vec<String> {
 
 fn log_with(repo: &std::path::Path, args: LogArgs) -> (App, TestDriver) {
     let mut app = new_app(repo);
-    let mut driver = new_driver(repo);
+    let driver = new_driver(repo);
     app.open_log_with(args, false).expect("open the log");
     (app, driver)
 }
@@ -64,7 +64,7 @@ fn log_with(repo: &std::path::Path, args: LogArgs) -> (App, TestDriver) {
 #[test]
 fn a_patch_keeps_the_signs_the_graph_class_would_eat() {
     let repo = one_change();
-    let (mut app, mut driver) = log_with(
+    let (app, _driver) = log_with(
         repo.path(),
         LogArgs {
             patch: true,
@@ -92,7 +92,7 @@ fn a_patch_keeps_the_signs_the_graph_class_would_eat() {
 #[test]
 fn the_patch_is_shown_raw_rather_than_washed() {
     let repo = one_change();
-    let (mut app, mut driver) = log_with(
+    let (app, _driver) = log_with(
         repo.path(),
         LogArgs {
             patch: true,
@@ -118,7 +118,7 @@ fn the_patch_is_shown_raw_rather_than_washed() {
 #[test]
 fn the_diffstat_appears_under_the_commit() {
     let repo = one_change();
-    let (mut app, mut driver) = log_with(
+    let (app, _driver) = log_with(
         repo.path(),
         LogArgs {
             stat: true,
@@ -141,7 +141,7 @@ fn the_diffstat_appears_under_the_commit() {
 #[test]
 fn without_the_switches_no_diff_is_drawn() {
     let repo = one_change();
-    let (mut app, mut driver) = log_with(repo.path(), LogArgs::default());
+    let (app, _driver) = log_with(repo.path(), LogArgs::default());
 
     assert!(body(&app).is_empty(), "{:?}", body(&app));
 }

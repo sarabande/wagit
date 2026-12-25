@@ -166,6 +166,9 @@ pub struct View<'a> {
     /// `'all` is a divergence this repo keeps on purpose - wagit rebuilds
     /// rows every frame, where magit refines once at wash time.
     pub refine_hunks: bool,
+    /// Token colour in diffs (#179). Not magit: opt-in through the git
+    /// config key `wagit.syntax`, default off so the stock look is magit's.
+    pub syntax_highlight: bool,
     pub status: StatusLine<'a>,
     /// The popup drawn over the buffer, if one is open.
     pub modal: Option<ModalView<'a>>,

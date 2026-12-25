@@ -497,7 +497,8 @@ mod tests {
     /// constant `true`, and the complement is what catches that.
     #[test]
     fn each_chord_reaches_the_field_it_names() {
-        let field: &[(&str, fn(&RebaseOptions) -> bool)] = &[
+        type Field<'a> = (&'a str, fn(&RebaseOptions) -> bool);
+        let field: &[Field] = &[
             ("-k", |o| o.keep_empty),
             ("-u", |o| o.update_refs),
             ("-d", |o| o.committer_date_is_author_date),

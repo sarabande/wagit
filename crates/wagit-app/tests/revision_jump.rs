@@ -141,6 +141,8 @@ fn revision_buffer(repo: &std::path::Path) -> (App, TestDriver) {
     driver.press(&mut app, key('l'));
     driver.press(&mut app, key('l'));
     driver.press(&mut app, Key::new(KeyCode::Enter));
+    // The buffer opens on its first changed file; these tests start at the top.
+    app.select(0);
     (app, driver)
 }
 

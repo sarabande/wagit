@@ -60,7 +60,6 @@ fn git(cwd: &std::path::Path, args: &[&str]) -> String {
 fn the_whole_arguments_group_is_offered_now() {
     let repo = init_repo();
     let mut app = new_app(repo.path());
-    let mut driver = new_driver(repo.path());
     app.open_tag_transient();
 
     assert_eq!(

@@ -19,7 +19,7 @@
 
 mod support;
 
-use support::{TestDriver, init_repo, new_driver, run};
+use support::{init_repo, new_driver, run};
 
 use wagit_app::driver::{Driver, DryRunner, Ran, SyncRunner};
 use wagit_app::{App, Key, KeyCode};
@@ -233,8 +233,6 @@ fn the_rewriting_rows_are_gone_mid_rebase() {
     assert!(!out.status.success(), "the rebase should have stopped");
 
     let mut app = new_app(repo.path());
-
-    let mut driver = new_driver(repo.path());
     app.open_rebase_transient();
 
     assert!(

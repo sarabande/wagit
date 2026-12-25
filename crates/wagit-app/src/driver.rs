@@ -196,6 +196,7 @@ impl<R: Runner> Driver<R> {
         }
         self.last_reopen = None;
 
+        tracing::debug!(?key, buffer = ?app.buffer(), "key");
         let flow = app.handle_key(key);
 
         // The composition root's order, kept: background, then terminal,
@@ -204,11 +205,14 @@ impl<R: Runner> Driver<R> {
         // nothing and keeps this from being a second opinion about what a
         // keypress does.
         if let Some((job, label)) = app.take_job() {
+            tracing::info!(label, "job: background");
             let in_flight = self.runner.run_background(job, label);
             self.in_flight = Some((in_flight, label));
         }
         if let Some((job, label)) = app.take_terminal_job() {
+            tracing::info!(label, "job: on the terminal");
             let result = self.runner.run_on_terminal(job, label);
+            tracing::info!(label, ok = result.is_ok(), error = ?result.as_ref().err(), "job: finished");
             app.job_finished(label, result);
         }
         self.repoint(app);
@@ -238,6 +242,7 @@ impl<R: Runner> Driver<R> {
             },
         };
         let (_, label) = self.in_flight.take().expect("checked just above");
+        tracing::info!(label, ok = result.is_ok(), error = ?result.as_ref().err(), "job: finished");
         app.job_finished(label, result);
         Settled::Continue
     }

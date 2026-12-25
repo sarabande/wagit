@@ -56,6 +56,9 @@ pub enum Row {
         /// counterpart. Only ever non-empty inside the highlighted hunk -
         /// magit refines the hunk point is in and nothing else.
         refine: Ranges,
+        /// Token colours from tree-sitter (#179); empty unless the
+        /// opt-in syntax setting is on and the file's language is known.
+        syntax: Vec<crate::syntax::Span>,
         highlighted: bool,
     },
     Commit {
@@ -273,7 +276,12 @@ fn graph_pad(nodes: &[Node]) -> usize {
 /// before it was dropped, because refinement is likewise a property of a
 /// whole hunk: a removed line only has something to refine against once
 /// the added lines following it are in hand.
-pub fn build_rows(nodes: &[Node], highlighted: HighlightedHunk<'_>, refine: bool) -> Vec<Row> {
+pub fn build_rows(
+    nodes: &[Node],
+    highlighted: HighlightedHunk<'_>,
+    refine: bool,
+    syntax: bool,
+) -> Vec<Row> {
     let mut rows = Vec::with_capacity(nodes.len());
     let mut i = 0;
     while i < nodes.len() {
@@ -419,7 +427,15 @@ pub fn build_rows(nodes: &[Node], highlighted: HighlightedHunk<'_>, refine: bool
                 } else {
                     vec![Ranges::new(); lines.len()]
                 };
-                for ((kind, text, old_lineno, new_lineno), refine) in lines.into_iter().zip(refined)
+                let coloured = if syntax {
+                    let pairs: Vec<(LineKind, &str)> =
+                        lines.iter().map(|(k, t, ..)| (*k, t.as_str())).collect();
+                    crate::syntax::highlight_hunk(&hunk_path, &pairs)
+                } else {
+                    vec![Vec::new(); lines.len()]
+                };
+                for (((kind, text, old_lineno, new_lineno), refine), syntax) in
+                    lines.into_iter().zip(refined).zip(coloured)
                 {
                     rows.push(Row::DiffLine {
                         kind,
@@ -427,6 +443,7 @@ pub fn build_rows(nodes: &[Node], highlighted: HighlightedHunk<'_>, refine: bool
                         old_lineno,
                         new_lineno,
                         refine,
+                        syntax,
                         highlighted: is_highlighted,
                     });
                 }
@@ -645,8 +662,8 @@ mod tests {
     fn refinement_off_leaves_even_the_focused_hunk_unmarked() {
         let nodes = rewritten_hunk();
 
-        let on = build_rows(&nodes, Some(("a.rs", 0)), true);
-        let off = build_rows(&nodes, Some(("a.rs", 0)), false);
+        let on = build_rows(&nodes, Some(("a.rs", 0)), true, false);
+        let off = build_rows(&nodes, Some(("a.rs", 0)), false, false);
 
         assert!(refined_ranges(&on) > 0, "the focused hunk is refined");
         assert_eq!(refined_ranges(&off), 0);
@@ -668,7 +685,7 @@ mod tests {
             },
             Node::Spacer,
         ];
-        let rows = build_rows(&nodes, None, true);
+        let rows = build_rows(&nodes, None, true, false);
         assert!(matches!(
             &rows[0],
             Row::SectionHeader { expanded: true, .. }
@@ -684,7 +701,7 @@ mod tests {
             },
             Node::Spacer,
         ];
-        let rows = build_rows(&nodes, None, true);
+        let rows = build_rows(&nodes, None, true, false);
         assert!(matches!(
             &rows[0],
             Row::SectionHeader {
@@ -700,7 +717,7 @@ mod tests {
             title: "Recent commits".into(),
             kind: SectionKind::RecentCommits,
         }];
-        let rows = build_rows(&nodes, None, true);
+        let rows = build_rows(&nodes, None, true, false);
         assert!(matches!(
             &rows[0],
             Row::SectionHeader {
@@ -728,7 +745,7 @@ mod tests {
                 graph: String::new().into(),
             },
         ];
-        let rows = build_rows(&nodes, None, true);
+        let rows = build_rows(&nodes, None, true, false);
         assert!(matches!(
             &rows[0],
             Row::SectionHeader { expanded: true, .. }
@@ -745,7 +762,7 @@ mod tests {
             old_lineno: None,
             new_lineno: Some(12),
         }];
-        let rows = build_rows(&nodes, None, true);
+        let rows = build_rows(&nodes, None, true, false);
         let Row::DiffLine {
             kind,
             text,
@@ -768,7 +785,7 @@ mod tests {
             diff_line("main.rs", 0, LineKind::Add, "    let x = 1;"),
             diff_line("main.rs", 0, LineKind::Context, "}"),
         ];
-        let rows = build_rows(&nodes, None, true);
+        let rows = build_rows(&nodes, None, true, false);
         let kinds: Vec<LineKind> = rows
             .iter()
             .map(|r| match r {
@@ -788,7 +805,7 @@ mod tests {
             diff_line("a.txt", 0, LineKind::Add, "one"),
             diff_line("a.txt", 1, LineKind::Add, "two"),
         ];
-        assert_eq!(build_rows(&nodes, None, true).len(), 2);
+        assert_eq!(build_rows(&nodes, None, true, false).len(), 2);
     }
 
     /// Magit refines the hunk point is in and no other, so an unfocused
@@ -803,7 +820,7 @@ mod tests {
             diff_line("a.rs", 1, LineKind::Add, "let q = 2;"),
         ];
 
-        let rows = build_rows(&nodes, Some(("a.rs", 0)), true);
+        let rows = build_rows(&nodes, Some(("a.rs", 0)), true, false);
         let refined: Vec<bool> = rows
             .iter()
             .map(|r| match r {
@@ -843,7 +860,7 @@ mod tests {
             diff_line("a.rs", 1, LineKind::Add, "two"),
         ];
 
-        let rows = build_rows(&nodes, Some(("a.rs", 0)), true);
+        let rows = build_rows(&nodes, Some(("a.rs", 0)), true, false);
         let flags: Vec<bool> = rows
             .iter()
             .map(|r| match r {
@@ -875,7 +892,7 @@ mod tests {
             },
         ];
 
-        let rows = build_rows(&nodes, None, true);
+        let rows = build_rows(&nodes, None, true, false);
 
         let Row::GraphLine { pad, .. } = &rows[1] else {
             panic!("expected a graph line, got {:?}", rows[1]);
@@ -923,7 +940,7 @@ mod tests {
             commit("3334444", "* ", "initial commit"),
         ];
 
-        let rows = build_rows(&nodes, None, true);
+        let rows = build_rows(&nodes, None, true, false);
         let pads: Vec<usize> = rows
             .iter()
             .filter_map(|r| match r {
@@ -960,7 +977,7 @@ mod tests {
             },
         ];
 
-        let rows = build_rows(&nodes, None, true);
+        let rows = build_rows(&nodes, None, true, false);
 
         let Row::HeaderLine { pad, graph, text } = &rows[1] else {
             panic!("expected a header line, got {:?}", rows[1]);
@@ -1069,7 +1086,7 @@ mod tests {
         fold.collapsed_sections.insert(SectionKind::Unstaged);
 
         let nodes = build_nodes(&snapshot, &fold);
-        let rows = build_rows(&nodes, None, true);
+        let rows = build_rows(&nodes, None, true, false);
 
         let unstaged_header = rows
             .iter()
@@ -1152,7 +1169,7 @@ mod tests {
             },
             Node::Spacer,
         ];
-        let rows = build_rows(&nodes, None, true);
+        let rows = build_rows(&nodes, None, true, false);
         let Row::SectionHeader { expanded, .. } = &rows[0] else {
             panic!("the first row is the section heading");
         };
@@ -1179,7 +1196,7 @@ mod tests {
             },
             Node::Spacer,
         ];
-        let rows = build_rows(&nodes, None, true);
+        let rows = build_rows(&nodes, None, true, false);
         let Row::SectionHeader { expanded, .. } = &rows[0] else {
             panic!("the first row is the section heading");
         };
@@ -1222,7 +1239,7 @@ mod tests {
             },
             Node::Spacer,
         ];
-        let rows = build_rows(&collapsed, None, true);
+        let rows = build_rows(&collapsed, None, true, false);
         let Row::SectionHeader { expanded, .. } = &rows[1] else {
             panic!("the second row is the diffstat heading");
         };
@@ -1255,7 +1272,7 @@ mod tests {
             },
             Node::Spacer,
         ];
-        let rows = build_rows(&expanded_nodes, None, true);
+        let rows = build_rows(&expanded_nodes, None, true, false);
         let Row::SectionHeader { expanded, .. } = &rows[1] else {
             panic!("the second row is the diffstat heading");
         };
@@ -1303,7 +1320,7 @@ mod tests {
             },
             Node::Spacer,
         ];
-        let rows = build_rows(&nodes, None, true);
+        let rows = build_rows(&nodes, None, true, false);
         let widths: Vec<usize> = rows
             .iter()
             .filter_map(|r| match r {
@@ -1317,5 +1334,29 @@ mod tests {
             "the second block is scaled by its own 2, not by the first \
              block's 40"
         );
+    }
+
+    /// #179: token colour reaches the rows only when asked for, and only
+    /// for a language we know - the control is the same nodes with it off.
+    #[test]
+    fn syntax_colour_is_built_only_when_enabled_and_known() {
+        let nodes = vec![
+            diff_line("a.rs", 0, LineKind::Add, "fn main() {}"),
+            diff_line("a.txt", 1, LineKind::Add, "fn main() {}"),
+        ];
+        let count = |rows: &[Row]| -> Vec<usize> {
+            rows.iter()
+                .filter_map(|r| match r {
+                    Row::DiffLine { syntax, .. } => Some(syntax.len()),
+                    _ => None,
+                })
+                .collect()
+        };
+        let off = build_rows(&nodes, None, false, false);
+        assert_eq!(count(&off), vec![0, 0]);
+        let on = build_rows(&nodes, None, false, true);
+        let c = count(&on);
+        assert!(c[0] > 0, "a .rs line is coloured");
+        assert_eq!(c[1], 0, "an unknown extension stays plain");
     }
 }

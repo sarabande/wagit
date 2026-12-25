@@ -315,6 +315,13 @@ pub enum PromptCtx {
     ResetQuickly { hard: bool },
     /// `A h`'s conditional second read - the commit, where it is going, and
     /// the popup's switches.
+    ///
+    /// `args` is `pub(crate)`-only, but an enum variant's fields always
+    /// share the enum's own visibility (`E0449` - there is no narrower
+    /// modifier to give one field) and `PromptCtx` has to stay `pub` for
+    /// the variants other tests do match on. Nothing outside the crate
+    /// ever names `Cherry` or its field, so the leak is real but inert.
+    #[allow(private_interfaces)]
     Cherry {
         commit: String,
         dst: String,
@@ -1152,10 +1159,11 @@ impl Modal {
     /// are the Refresh/Margin/Toggle rows, and it opens holding the
     /// buffer's own arguments rather than magit's defaults.
     /// `buffer` says which of magit's three reachable buffers (#166)
-    /// opened this - only the log buffer's own `[Arguments]` group
-    /// exists here yet (the reduced group the other two draw in real
-    /// Magit is its own recorded gap), so `switches` and the two value/
-    /// choice tables are empty for the other two.
+    /// opened this. The log buffer draws the shared `[Arguments]` groups;
+    /// the other two draw the reduced five-row group instead
+    /// (`:if-not-mode magit-log-mode`, #168) - live over log-select, whose
+    /// `LogArgs` takes all five, dim over status, whose commit sections
+    /// cannot yet.
     pub fn log_refresh(
         buffer: crate::log_actions::RefreshBuffer,
         options: crate::transient::Options,
@@ -1163,10 +1171,11 @@ impl Modal {
         use crate::log_actions::RefreshBuffer;
         let switches: &'static [crate::transient::Switch] = match buffer {
             RefreshBuffer::Log => crate::log_actions::SWITCHES,
-            RefreshBuffer::Status | RefreshBuffer::LogSelect => &[],
+            RefreshBuffer::LogSelect => crate::log_actions::REDUCED_SWITCHES,
+            RefreshBuffer::Status => crate::log_actions::REDUCED_SWITCHES_UNWIRED,
         };
         let mut transient = Transient::new(buffer, switches, crate::log_actions::REFRESH_ACTIONS);
-        if buffer == RefreshBuffer::Log {
+        if buffer != RefreshBuffer::Status {
             transient = transient
                 .with_value_options(crate::log_actions::VALUE_OPTIONS)
                 .with_choice_options(crate::log_actions::CHOICE_OPTIONS);

@@ -285,11 +285,11 @@ pub struct LogSelectBuffer {
     /// the log buffer must come back to the log, not to status. The same
     /// varies-by-origin reason [`crate::diff_buffer::DiffBuffer`] carries
     /// one.
-    pub return_to: crate::app::Buffer,
+    pub(crate) return_to: crate::app::Buffer,
 }
 
 impl LogSelectBuffer {
-    pub fn open(
+    pub(crate) fn open(
         log: LogBuffer,
         tag: u8,
         usage: String,
@@ -371,7 +371,7 @@ pub fn initial_row(entries: &[LogEntry], initial: Option<&str>) -> usize {
     // apart, having a real commit to stop on.
     commits()
         .find(|(_, c)| !is_autosquash(&c.summary))
-        .or_else(|| commits().last())
+        .or_else(|| commits().next_back())
         .map(|(index, _)| index)
         .unwrap_or(0)
 }

@@ -147,7 +147,6 @@ fn apply_drops_the_fast_forward_switch_the_prefix_starts_with() {
 fn the_reading_rows_are_live_with_nothing_at_point() {
     let repo = init_repo();
     let mut app = new_app(repo.path());
-    let mut driver = new_driver(repo.path());
     assert!(!matches!(app.focused_node(), Some(Node::Commit { .. })));
 
     app.open_cherry_pick_transient();
@@ -162,8 +161,6 @@ fn the_reading_rows_are_live_with_nothing_at_point() {
     }
 
     let mut app = new_app(repo.path());
-
-    let mut driver = new_driver(repo.path());
     app.open_revert_transient();
     for key in ["V", "v"] {
         let rows = action_rows(&app);

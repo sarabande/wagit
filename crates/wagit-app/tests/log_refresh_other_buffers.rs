@@ -13,16 +13,16 @@
 //! `:if-mode magit-log-mode` on it.
 //!
 //! The reduced `[Arguments]` group real Magit draws outside the log
-//! buffer (`-n`, order, `-g`, `-c`, `-d`, editing the status buffer's log
-//! sections) is a separate, recorded gap - it needs the status buffer to
-//! gain graph/colour/decoration rendering it does not have today, and is
-//! not part of this ticket.
+//! buffer (`-n`, order, `-g`, `-c`, `-d`; #168) is live over log-select,
+//! which edits its own `LogArgs`, and listed dim over the status buffer,
+//! whose commit sections cannot yet take graph/colour/decoration/order/
+//! limit parameters.
 
 mod support;
 
 use support::{TestDriver, init_repo, new_driver, run};
 
-use wagit_app::{App, Key};
+use wagit_app::{App, Key, KeyCode};
 use wagit_domain::service::prelude::*;
 use wagit_git::Repository;
 use wagit_view::ModalView;
@@ -258,7 +258,7 @@ fn pressing_capital_l_toggles_the_log_selects_own_margin() {
 
 /// `x` fills shortstat numbers onto the entries already held and rebuilds
 /// - the same mechanism the log buffer's own `x` uses, reused rather than
-/// reimplemented.
+///   reimplemented.
 #[test]
 fn pressing_x_toggles_the_log_selects_shortstat_margin() {
     let repo = init_repo();
@@ -307,4 +307,90 @@ fn pressing_g_in_the_log_select_buffer_keeps_the_pick_alive() {
         ),
         "the pick ran and the selection is gone"
     );
+}
+
+fn switches(app: &App) -> Vec<(&'static str, &'static str, bool)> {
+    let ModalView::Transient { switches, .. } = modal_of(app) else {
+        panic!("not a transient")
+    };
+    switches
+        .iter()
+        .map(|s| (s.group, s.chord, s.supported))
+        .collect()
+}
+
+fn switch_on(app: &App, chord: &str) -> bool {
+    let ModalView::Transient { switches, .. } = modal_of(app) else {
+        panic!("not a transient")
+    };
+    switches
+        .iter()
+        .find(|s| s.chord == chord)
+        .expect("switch")
+        .on
+}
+
+const REDUCED: [&str; 5] = ["-n", "-o", "-g", "-c", "-d"];
+
+#[test]
+fn the_status_buffers_l_lists_the_reduced_arguments_group_dim() {
+    let repo = init_repo();
+    let mut app = new_app(repo.path());
+    let mut driver = new_driver(repo.path());
+
+    driver.press(&mut app, key('L'));
+
+    assert_eq!(
+        switches(&app),
+        REDUCED.map(|c| ("Arguments", c, false)).to_vec(),
+        "listed under its own heading, none of it runnable"
+    );
+    let before = switch_on(&app, "-g");
+    driver.press(&mut app, key('-'));
+    driver.press(&mut app, key('g'));
+    assert_eq!(switch_on(&app, "-g"), before, "a dim switch is inert");
+}
+
+#[test]
+fn the_log_selects_l_lists_the_reduced_arguments_group_live() {
+    let repo = init_repo();
+    let mut app = new_app(repo.path());
+    let mut driver = new_driver(repo.path());
+    open_log_select(&mut app, &mut driver);
+
+    driver.press(&mut app, key('L'));
+
+    assert_eq!(
+        switches(&app),
+        REDUCED.map(|c| ("Arguments", c, true)).to_vec(),
+        "only these five - the full log-buffer groups stay absent"
+    );
+}
+
+/// `L g` applies the popup's arguments to the selection's own
+/// `magit-buffer-log-args`, so a reopened `L` reads them back. The `q`
+/// control proves it is the refresh that writes them, not the toggle.
+#[test]
+fn the_log_selects_arguments_are_applied_by_g_and_not_by_cancelling() {
+    let repo = init_repo();
+    let mut app = new_app(repo.path());
+    let mut driver = new_driver(repo.path());
+    open_log_select(&mut app, &mut driver);
+    driver.press(&mut app, key('L'));
+    let initial = switch_on(&app, "-d");
+
+    driver.press(&mut app, key('-'));
+    driver.press(&mut app, key('d'));
+    assert_ne!(switch_on(&app, "-d"), initial, "toggled in the popup");
+    driver.press(&mut app, Key::new(KeyCode::Esc));
+    assert!(app.view().modal.is_none(), "Esc closes the popup");
+    driver.press(&mut app, key('L'));
+    assert_eq!(switch_on(&app, "-d"), initial, "cancelled: nothing applied");
+
+    driver.press(&mut app, key('-'));
+    driver.press(&mut app, key('d'));
+    driver.press(&mut app, key('g'));
+    assert!(app.view().modal.is_none(), "g closes the popup");
+    driver.press(&mut app, key('L'));
+    assert_ne!(switch_on(&app, "-d"), initial, "applied by the refresh");
 }

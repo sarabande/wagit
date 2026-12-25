@@ -5,7 +5,7 @@
 //! read outside this crate's own dispatch. Presentation used to reach into
 //! those variants directly; now it receives the result.
 
-use wagit_view::{Header, Margin, MarginStyle, StatusLine, View};
+use wagit_view::{Header, Margin, StatusLine, View};
 
 use super::App;
 use crate::modal::Modal;
@@ -73,6 +73,7 @@ impl App {
         View {
             margin: margin_for(self),
             refine_hunks: self.refine_hunks,
+            syntax_highlight: self.syntax_highlight,
             header: match self.buffer() {
                 crate::app::Buffer::Status => Header::Status(&self.snapshot.branch),
                 crate::app::Buffer::Log => Header::Log {

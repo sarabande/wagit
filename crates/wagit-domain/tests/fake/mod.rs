@@ -394,7 +394,7 @@ impl StatusOps for FakeService {
         &self,
         _revs: &[String],
     ) -> Result<Vec<Option<wagit_domain::types::ShortStat>>, GitError> {
-        { unreachable!("not exercised by this test file") }
+        unreachable!("not exercised by this test file")
     }
     fn reflog_entries(
         &self,
@@ -1437,6 +1437,9 @@ impl MiscOps for FakeService {
         unreachable!("not exercised by this test file")
     }
     fn mergetool(&self, _file: &str, _tool: Option<&str>) -> Result<(), GitError> {
+        unreachable!("not exercised by this test file")
+    }
+    fn open_in_editor(&self, _path: &str, _line: Option<u32>) -> Result<(), GitError> {
         unreachable!("not exercised by this test file")
     }
     fn launch_detached(&self, _program: &str, _args: &[&str]) -> Result<(), GitError> {

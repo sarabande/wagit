@@ -22,6 +22,9 @@ wagit-render = { path = "../wagit-render", version = "0.1.0" }
 wagit-view = { path = "../wagit-view", version = "0.1.0" }
 ratatui = { version = "0.30", features = ["serde"] }
 crossterm = "0.29"
+tracing = "0.1"
+# The only subscriber, installed here and only when `WAGIT_LOG` is set (#183).
+tracing-subscriber = { version = "0.3", default-features = false, features = ["std", "fmt", "env-filter"] }
 
 [dev-dependencies]
 tempfile = "3"

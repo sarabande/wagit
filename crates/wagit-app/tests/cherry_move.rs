@@ -511,10 +511,10 @@ fn donating_from_a_detached_head_copies_rather_than_moves() {
 /// **It records the expression, not the commit.** `(format "reset: moving
 /// to %s" keep)` interpolates `keep` itself - `(concat (car commits) "^")`
 /// - so answering `main` writes `main^` into the reflog, where
-/// `magit--branch-spinoff` writes a resolved sha because its `base` came
-/// back from `merge-base` already resolved. Reproduced rather than
-/// improved on: the reflog is read by eye, and this is what magit puts
-/// there.
+///   `magit--branch-spinoff` writes a resolved sha because its `base` came
+///   back from `merge-base` already resolved. Reproduced rather than
+///   improved on: the reflog is read by eye, and this is what magit puts
+///   there.
 #[test]
 fn rewinding_the_source_branch_writes_magits_reflog_reason() {
     let repo = init_repo();
@@ -572,7 +572,6 @@ fn the_cherry_move_rows_pass_the_popups_switches_to_the_pick() {
 fn the_cherry_move_rows_all_run() {
     let repo = init_repo();
     let mut app = new_app(repo.path());
-    let mut driver = new_driver(repo.path());
     app.open_cherry_pick_transient();
 
     let rows = action_rows(&app);

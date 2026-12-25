@@ -509,55 +509,6 @@ pub fn spinoff<S: BranchOps + StatusOps + MergeOps + RefsOps + ?Sized>(
     Ok(note)
 }
 
-#[cfg(test)]
-mod checkout_tests {
-    use super::*;
-
-    fn lists() -> CheckoutLists {
-        CheckoutLists {
-            local: vec!["main".into(), "feature".into()],
-            current: Some("main".into()),
-            remote: vec!["origin/other".into()],
-        }
-    }
-
-    #[test]
-    fn the_current_branch_is_offered_by_neither_list() {
-        assert_eq!(lists().candidates(), vec!["feature", "origin/other"]);
-    }
-
-    #[test]
-    fn each_arm_of_the_cond_answers_for_its_own_list() {
-        let lists = lists();
-        assert_eq!(
-            lists.classify("origin/other"),
-            CheckoutChoice::Tracking {
-                branch: "other".into(),
-                start_point: "origin/other".into(),
-            }
-        );
-        assert_eq!(
-            lists.classify("feature"),
-            CheckoutChoice::Existing("feature".into())
-        );
-        assert_eq!(
-            lists.classify("brand-new"),
-            CheckoutChoice::New("brand-new".into())
-        );
-    }
-
-    /// Typed rather than picked: the current branch is not a candidate but
-    /// is still a local branch, and magit checks it out rather than
-    /// treating the name as new.
-    #[test]
-    fn the_current_branch_typed_in_is_still_an_existing_one() {
-        assert_eq!(
-            lists().classify("main"),
-            CheckoutChoice::Existing("main".into())
-        );
-    }
-}
-
 /// `magit-get-previous-branch`: the branch checked out before this one.
 ///
 /// Walks `@{-1}`, `@{-2}`, ... and stops at the first that resolves to a
@@ -613,4 +564,53 @@ pub fn previous_branch_within<S: RefsOps + BranchOps + ?Sized>(
         }
     }
     None
+}
+
+#[cfg(test)]
+mod checkout_tests {
+    use super::*;
+
+    fn lists() -> CheckoutLists {
+        CheckoutLists {
+            local: vec!["main".into(), "feature".into()],
+            current: Some("main".into()),
+            remote: vec!["origin/other".into()],
+        }
+    }
+
+    #[test]
+    fn the_current_branch_is_offered_by_neither_list() {
+        assert_eq!(lists().candidates(), vec!["feature", "origin/other"]);
+    }
+
+    #[test]
+    fn each_arm_of_the_cond_answers_for_its_own_list() {
+        let lists = lists();
+        assert_eq!(
+            lists.classify("origin/other"),
+            CheckoutChoice::Tracking {
+                branch: "other".into(),
+                start_point: "origin/other".into(),
+            }
+        );
+        assert_eq!(
+            lists.classify("feature"),
+            CheckoutChoice::Existing("feature".into())
+        );
+        assert_eq!(
+            lists.classify("brand-new"),
+            CheckoutChoice::New("brand-new".into())
+        );
+    }
+
+    /// Typed rather than picked: the current branch is not a candidate but
+    /// is still a local branch, and magit checks it out rather than
+    /// treating the name as new.
+    #[test]
+    fn the_current_branch_typed_in_is_still_an_existing_one() {
+        assert_eq!(
+            lists().classify("main"),
+            CheckoutChoice::Existing("main".into())
+        );
+    }
 }

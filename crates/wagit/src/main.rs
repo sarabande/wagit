@@ -26,6 +26,10 @@ fn main() -> std::process::ExitCode {
         Ok(cwd) => cwd,
         Err(e) => return fail(&format!("cannot read the current directory: {e}")),
     };
+    // Only the TUI path logs: the `--rewrite-todo` filter above is a short-lived
+    // child git starts, and a log line from it would interleave with the
+    // session's own.
+    wagit::logging::init();
     match wagit::run(&cwd) {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(message) => fail(&message),

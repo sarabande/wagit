@@ -516,6 +516,43 @@ fn refined_spans(
     spans
 }
 
+/// `refined_spans` with token colours laid over it (#179). The text is cut
+/// at every refinement and token boundary; each piece keeps the line's wash
+/// (or the refinement band) and takes the token's colour as foreground.
+fn syntax_spans(
+    text: &str,
+    refine: &[(usize, usize)],
+    syntax: &[crate::syntax::Span],
+    face: &DiffFace,
+    base: Style,
+) -> Vec<Span<'static>> {
+    let mut cuts: Vec<usize> = std::iter::once(0)
+        .chain(refine.iter().flat_map(|&(a, b)| [a, b]))
+        .chain(syntax.iter().flat_map(|&(a, b, _)| [a, b]))
+        .chain(std::iter::once(text.len()))
+        .filter(|&c| c <= text.len() && text.is_char_boundary(c))
+        .collect();
+    cuts.sort_unstable();
+    cuts.dedup();
+    let refined = Style::default().bg(face.refine_bg);
+    cuts.windows(2)
+        .map(|w| {
+            let (a, b) = (w[0], w[1]);
+            let in_refine = refine.iter().any(|&(s, e)| s <= a && b <= e);
+            let style = if in_refine {
+                refined.fg(face.refine_fg)
+            } else {
+                base
+            };
+            let style = match syntax.iter().find(|&&(s, e, _)| s <= a && b <= e) {
+                Some(&(_, _, colour)) => style.fg(colour),
+                None => style,
+            };
+            Span::styled(text[a..b].to_string(), style)
+        })
+        .collect()
+}
+
 /// One diff line: cursor cell, old/new gutter, the `-`/`+`/` ` marker, and
 /// the text with its changed words picked out.
 ///
@@ -529,6 +566,7 @@ pub(crate) fn diff_line_spans(
     old_lineno: Option<u32>,
     new_lineno: Option<u32>,
     refine: &[(usize, usize)],
+    syntax: &[crate::syntax::Span],
     highlighted: bool,
     is_cursor: bool,
     gutter: usize,
@@ -555,7 +593,11 @@ pub(crate) fn diff_line_spans(
         Span::styled(" ".to_string(), gutter_style),
         Span::styled(face.marker.to_string(), base),
     ];
-    spans.extend(refined_spans(text, refine, &face, base));
+    if syntax.is_empty() {
+        spans.extend(refined_spans(text, refine, &face, base));
+    } else {
+        spans.extend(syntax_spans(text, refine, syntax, &face, base));
+    }
     spans
 }
 
@@ -792,6 +834,7 @@ pub(crate) fn row_line(
             old_lineno,
             new_lineno,
             refine,
+            syntax,
             highlighted,
         } => {
             let spans = diff_line_spans(
@@ -800,6 +843,7 @@ pub(crate) fn row_line(
                 *old_lineno,
                 *new_lineno,
                 refine,
+                syntax,
                 *highlighted,
                 is_cursor,
                 gutter,
@@ -1549,6 +1593,42 @@ pub(crate) fn grouped_view_lines(
     lines
 }
 
+/// Rows to pin over the top of the list so a long diff keeps saying which
+/// file (and hunk) the viewport is inside: the enclosing `File` row, then the
+/// enclosing `Hunk` row if it has itself scrolled off. Empty when the top
+/// row is already a heading, when nothing encloses it, or when pinning would
+/// cover the selection - point must never be hidden by the overlay.
+pub fn sticky_rows(rows: &[Row], offset: usize, selected: Option<usize>) -> Vec<usize> {
+    let mut hunk = None;
+    let mut file = None;
+    for i in (0..=offset.min(rows.len().saturating_sub(1))).rev() {
+        match rows.get(i) {
+            Some(Row::DiffLine { .. }) => {}
+            Some(Row::Hunk { .. }) => {
+                if hunk.is_none() {
+                    hunk = Some(i);
+                }
+            }
+            Some(Row::File { .. }) => {
+                file = Some(i);
+                break;
+            }
+            _ => break,
+        }
+    }
+    let Some(file) = file.filter(|&f| f < offset) else {
+        return Vec::new();
+    };
+    let pinned: Vec<usize> = std::iter::once(file)
+        .chain(hunk.filter(|&h| h < offset))
+        .collect();
+    let covered = offset..offset + pinned.len();
+    if selected.is_some_and(|s| covered.contains(&s)) {
+        return Vec::new();
+    }
+    pinned
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1943,7 +2023,7 @@ mod tests {
     fn a_good_signature_heading_gets_the_signature_good_colour() {
         let theme = theme();
         let good = Row::SectionHeader {
-            title: "gpg: Good signature from \"Wagit Test <t@e.com>\" [ultimate]".into(),
+            title: "gpg: Good signature from \"Wagit Test <t@example.com>\" [ultimate]".into(),
             kind: SectionKind::Signature { good: true },
             expanded: false,
         };
@@ -1989,8 +2069,48 @@ mod tests {
             old_lineno: old,
             new_lineno: new,
             refine: Vec::new(),
+            syntax: Vec::new(),
             highlighted: false,
         }
+    }
+
+    /// #179: a token's colour becomes the foreground of exactly its bytes,
+    /// the line's own wash is kept, and an empty syntax list takes the old
+    /// path (so the default look is untouched).
+    #[test]
+    fn syntax_colour_sets_the_token_foreground_and_keeps_the_wash() {
+        let red = Color::Rgb(255, 0, 0);
+        let spans = diff_line_spans(
+            LineKind::Add,
+            "let x",
+            None,
+            Some(1),
+            &[],
+            &[(0, 3, red)],
+            false,
+            false,
+            2,
+            &theme(),
+        );
+        let plain = diff_line_spans(
+            LineKind::Add,
+            "let x",
+            None,
+            Some(1),
+            &[],
+            &[],
+            false,
+            false,
+            2,
+            &theme(),
+        );
+        let find = |v: &[Span<'static>], t: &str| v.iter().find(|s| s.content == t).cloned();
+        let kw = find(&spans, "let").expect("token span");
+        assert_eq!(kw.style.fg, Some(red));
+        let rest = find(&spans, " x").expect("rest span");
+        assert_ne!(rest.style.fg, Some(red));
+        assert_eq!(kw.style.bg, rest.style.bg, "wash kept");
+        assert!(find(&plain, "let x").is_some(), "control: one plain span");
     }
 
     /// A context line exists on both sides, so both columns are filled.
@@ -2001,6 +2121,7 @@ mod tests {
             "let x = 1;",
             Some(8),
             Some(9),
+            &[],
             &[],
             false,
             false,
@@ -2022,6 +2143,7 @@ mod tests {
             None,
             Some(9),
             &[],
+            &[],
             false,
             false,
             2,
@@ -2034,6 +2156,7 @@ mod tests {
             "let x = 1;",
             Some(8),
             None,
+            &[],
             &[],
             false,
             false,
@@ -2070,6 +2193,7 @@ mod tests {
             None,
             Some(9),
             &[],
+            &[],
             true,
             true,
             2,
@@ -2086,6 +2210,7 @@ mod tests {
             "x",
             None,
             Some(9),
+            &[],
             &[],
             true,
             false,
@@ -2114,6 +2239,7 @@ mod tests {
             "x",
             Some(1),
             Some(1),
+            &[],
             &[],
             false,
             false,
@@ -2158,6 +2284,7 @@ mod tests {
             None,
             Some(9),
             &[],
+            &[],
             true,
             false,
             2,
@@ -2179,6 +2306,7 @@ mod tests {
             Some(8),
             None,
             &[(4, 5)],
+            &[],
             true,
             false,
             2,
@@ -2219,6 +2347,7 @@ mod tests {
             "x",
             None,
             Some(9),
+            &[],
             &[],
             false,
             false,
@@ -2355,7 +2484,7 @@ mod tests {
             &std::collections::HashMap::new(),
             &FoldState::empty(),
         );
-        let rendered: Vec<String> = crate::row::build_rows(&nodes, None, false)
+        let rendered: Vec<String> = crate::row::build_rows(&nodes, None, false, false)
             .iter()
             .filter(|row| matches!(row, Row::Ref { .. }))
             .map(|row| line_text(&row_line(row, &theme(), 0, false, 200, None).0))
@@ -2408,7 +2537,7 @@ mod tests {
     #[test]
     fn a_ref_row_with_margin_data_draws_the_committer() {
         let row = ref_row(Some(("Alice".to_string(), 0)));
-        let rows = crate::row::build_rows(&[row], None, false);
+        let rows = crate::row::build_rows(&[row], None, false, false);
 
         let (rendered, _) = row_line(&rows[0], &theme(), 0, false, 80, Some(active_margin_spec()));
 
@@ -2430,7 +2559,7 @@ mod tests {
     fn a_ref_row_with_no_margin_data_reserves_columns_but_draws_nothing() {
         let with_data = ref_row(Some(("Alice".to_string(), 0)));
         let without_data = ref_row(None);
-        let rows = crate::row::build_rows(&[with_data, without_data], None, false);
+        let rows = crate::row::build_rows(&[with_data, without_data], None, false, false);
 
         let (with_line, _) = row_line(&rows[0], &theme(), 0, false, 80, Some(active_margin_spec()));
         let (without_line, _) =
@@ -2455,7 +2584,7 @@ mod tests {
     fn with_no_margin_spec_a_ref_row_is_unchanged_by_its_own_data() {
         let with_data = ref_row(Some(("Alice".to_string(), 0)));
         let without_data = ref_row(None);
-        let rows = crate::row::build_rows(&[with_data, without_data], None, false);
+        let rows = crate::row::build_rows(&[with_data, without_data], None, false, false);
 
         let (with_line, _) = row_line(&rows[0], &theme(), 0, false, 80, None);
         let (without_line, _) = row_line(&rows[1], &theme(), 0, false, 80, None);
@@ -2542,7 +2671,7 @@ mod tests {
             &std::collections::HashMap::new(),
             &FoldState::empty(),
         );
-        let rendered: Vec<String> = crate::row::build_rows(&nodes, None, false)
+        let rendered: Vec<String> = crate::row::build_rows(&nodes, None, false, false)
             .iter()
             .filter(|row| matches!(row, Row::Ref { .. }))
             .map(|row| line_text(&row_line(row, &theme(), 0, false, 200, None).0))
@@ -2629,7 +2758,7 @@ mod tests {
             &std::collections::HashMap::new(),
             &FoldState::empty(),
         );
-        let rendered: Vec<String> = crate::row::build_rows(&nodes, None, false)
+        let rendered: Vec<String> = crate::row::build_rows(&nodes, None, false, false)
             .iter()
             .filter(|row| matches!(row, Row::Ref { .. }))
             .map(|row| line_text(&row_line(row, &theme(), 0, false, 200, None).0))
@@ -2678,7 +2807,7 @@ mod tests {
                 &std::collections::HashMap::new(),
                 &FoldState::empty(),
             );
-            crate::row::build_rows(&nodes, None, false)
+            crate::row::build_rows(&nodes, None, false, false)
                 .iter()
                 .filter(|row| matches!(row, Row::Ref { .. }))
                 .map(|row| line_text(&row_line(row, &theme(), 0, false, 200, None).0))
@@ -2738,7 +2867,7 @@ mod tests {
 
         let render = |counts| {
             let nodes = build_refs_nodes(&listing, "HEAD", counts, &cherries, &fold);
-            crate::row::build_rows(&nodes, None, false)
+            crate::row::build_rows(&nodes, None, false, false)
                 .iter()
                 .filter(|row| matches!(row, Row::Cherry { .. }))
                 .map(|row| line_text(&row_line(row, &theme(), 0, false, 200, None).0))
@@ -2777,7 +2906,7 @@ mod tests {
             })),
             graph: String::new().into(),
         }];
-        let rows = crate::row::build_rows(&nodes, None, false);
+        let rows = crate::row::build_rows(&nodes, None, false, false);
         let spec = MarginSpec {
             margin: wagit_view::Margin {
                 // Both ignored under the shortstat style, which is part
@@ -2889,7 +3018,7 @@ mod tests {
             author: "developer".into(),
             date: 0,
         }];
-        let rows = crate::row::build_rows(&nodes, None, false);
+        let rows = crate::row::build_rows(&nodes, None, false, false);
         let spec = MarginSpec {
             margin: wagit_view::Margin {
                 style: wagit_view::MarginStyle::Age,
@@ -3013,7 +3142,7 @@ mod tests {
             header: "@@ -1 +1 @@".into(),
         };
         let text = |nodes: &[Node]| {
-            let rows = build_rows(nodes, None, true);
+            let rows = build_rows(nodes, None, true, false);
             line_text(&row_line(&rows[0], &theme(), 0, false, 80, None).0)
         };
 
@@ -3180,7 +3309,7 @@ mod tests {
         };
 
         let nodes = build_nodes(&snapshot, &FoldState::seeded_for(&snapshot));
-        let rendered: Vec<String> = crate::row::build_rows(&nodes, None, false)
+        let rendered: Vec<String> = crate::row::build_rows(&nodes, None, false, false)
             .iter()
             .filter(|row| matches!(row, Row::DiffLine { .. }))
             .map(|row| line_text(&row_line(row, &theme(), 1, false, 200, None).0))
@@ -3241,6 +3370,88 @@ mod tests {
         // least this far" reading rather than "nearest". `viewport_height`
         // 5 keeps this shy of the `Bot` boundary (20 + 5 < 30).
         assert_eq!(scroll_position(20, 30, 5), "66%");
+    }
+}
+
+#[cfg(test)]
+mod sticky_tests {
+    use super::*;
+    use wagit_domain::types::ChangeKind;
+
+    fn file() -> Row {
+        Row::File {
+            path: "f.txt".into(),
+            kind: ChangeKind::Modified,
+            old_path: None,
+            merge_status: None,
+            expanded: Some(true),
+        }
+    }
+    fn hunk() -> Row {
+        Row::Hunk {
+            path: "f.txt".into(),
+            hunk_index: 0,
+            header: "@@ -1 +1 @@".into(),
+            highlighted: false,
+            expanded: true,
+        }
+    }
+    fn line() -> Row {
+        crate::row::build_rows(
+            &[wagit_view::node::Node::DiffLine {
+                path: "f.txt".into(),
+                hunk_index: 0,
+                kind: LineKind::Add,
+                text: "x".into(),
+                old_lineno: None,
+                new_lineno: Some(1),
+            }],
+            None,
+            true,
+            false,
+        )
+        .remove(0)
+    }
+
+    /// file, hunk, 4 lines, hunk, 4 lines
+    fn rows() -> Vec<Row> {
+        let mut r = vec![file(), hunk()];
+        r.extend((0..4).map(|_| line()));
+        r.push(hunk());
+        r.extend((0..4).map(|_| line()));
+        r
+    }
+
+    #[test]
+    fn pins_the_file_and_the_hunk_once_both_scrolled_off() {
+        assert_eq!(sticky_rows(&rows(), 9, Some(12)), vec![0, 6]);
+    }
+
+    #[test]
+    fn pins_only_the_file_while_the_hunk_is_the_top_row() {
+        assert_eq!(sticky_rows(&rows(), 6, Some(8)), vec![0]);
+    }
+
+    #[test]
+    fn pins_nothing_at_the_top_or_when_the_selection_would_be_covered() {
+        assert!(
+            sticky_rows(&rows(), 0, Some(0)).is_empty(),
+            "control: unscrolled"
+        );
+        assert!(
+            sticky_rows(&rows(), 9, Some(9)).is_empty(),
+            "point stays visible"
+        );
+        assert!(
+            sticky_rows(&rows(), 9, Some(10)).is_empty(),
+            "second pinned slot too"
+        );
+    }
+
+    #[test]
+    fn pins_nothing_outside_a_file_body() {
+        let rows = vec![Row::Spacer, line(), line()];
+        assert!(sticky_rows(&rows, 1, None).is_empty());
     }
 }
 

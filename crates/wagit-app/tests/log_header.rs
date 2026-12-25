@@ -94,7 +94,7 @@ fn header_texts(app: &App) -> Vec<String> {
 #[test]
 fn each_entry_carries_its_body_notes_author_and_committer() {
     let repo = repo_with_header_material();
-    let (mut app, mut driver) = log_with_header(repo.path());
+    let (app, _driver) = log_with_header(repo.path());
     let rows = header_texts(&app);
 
     let third = rows

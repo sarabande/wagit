@@ -451,6 +451,10 @@ pub type ItemsFn<Env, Ctx> = fn(&Env, &Ctx, &[String]) -> Vec<String>;
 /// Sees `Ctx` for the same reason [`ItemsFn`] does.
 pub type InitialFn<Env, Ctx> = fn(&Env, &Ctx, &[String]) -> String;
 
+/// A step's wording, from what the prompt was opened on and the answers
+/// so far - see [`Step::prompt_for`] for why it has no `&Env`.
+pub type PromptForFn<Ctx> = fn(&Ctx, &[String]) -> Cow<'static, str>;
+
 /// `magit-completing-read`'s REQUIRE-MATCH, whose three live values are
 /// three different behaviours rather than a flag. Quoting its own
 /// docstring, which is where these are defined - `completing-read`'s
@@ -521,7 +525,7 @@ pub struct Step<Env: ?Sized, Ctx> {
     /// **No `&Env`**, unlike `items`/`initial` beside it: nothing has ever
     /// needed the service to word a question, and a parameter with no
     /// reader is generality this codebase declines to add on spec.
-    pub prompt_for: Option<fn(&Ctx, &[String]) -> Cow<'static, str>>,
+    pub prompt_for: Option<PromptForFn<Ctx>>,
     /// An option that answers this step outright when it is *set*, so no
     /// question is asked at all.
     ///

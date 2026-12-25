@@ -31,6 +31,11 @@ jobs:
           git config --global user.name "CI"
           git config --global user.email "ci@example.com"
 
+      # Two mergetool tests need `git mergetool --tool-help` to list
+      # `emerge`, which is Emacs.
+      - name: Install Emacs
+        run: sudo apt-get update && sudo apt-get install -y emacs-nox
+
       - name: Format
         run: cargo fmt --all --check
 

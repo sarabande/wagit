@@ -6,7 +6,7 @@
 
 use crate::focus::{ActionId, Focus};
 use wagit_domain::types::{ConflictReason, Hunk, RepoSnapshot};
-use wagit_view::node::{Node, RevisionSection, SectionKind};
+use wagit_view::node::{LineKind, Node, RevisionSection, SectionKind};
 
 /// `Node::File`/`Node::Hunk` no longer carry which of the 4 status
 /// sections they're in (that distinction lives in `RepoSnapshot`'s own
@@ -61,6 +61,39 @@ fn section_for_kind(kind: SectionKind) -> Option<Section> {
         // A GPG verification block has no working-tree content either.
         | SectionKind::Signature { .. } => None,
     }
+}
+
+/// What a diff row's new-side line numbers count (#181, #184) - and so what
+/// has to be done to turn one into a line of the file on disk.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Basis {
+    /// The worktree itself: already the answer.
+    Worktree,
+    /// The index: translated through the index-to-worktree diff.
+    Index,
+    /// A commit's tree: translated through that commit's diff against the
+    /// worktree.
+    Revision(String),
+}
+
+/// Where a hunk or diff line's numbers come from, which the *buffer* decides
+/// and the context cannot know.
+pub(super) enum Scope {
+    /// The status buffer: the enclosing section says (Unstaged or Staged).
+    Sectioned,
+    /// A buffer whose every row counts the same thing.
+    Fixed(Basis),
+    /// A buffer with no translation built (a range, a stash): lines stay
+    /// inert, file rows still open.
+    Inert,
+}
+
+/// What `RET` hands an editor (#181): a file, and - for a hunk or diff line -
+/// the line in the row's own diff and what that line counts.
+pub(super) struct EditorTarget {
+    pub path: String,
+    /// `None` for a file row, which opens at the top.
+    pub line: Option<(u32, Basis)>,
 }
 
 pub(super) struct ContextProvider<'a> {
@@ -798,6 +831,88 @@ impl<'a> ContextProvider<'a> {
         }
     }
 
+    /// What `RET` opens in an editor (#180, #181): the row's file, and - for
+    /// a hunk or diff line - the line it stands for in its own diff.
+    ///
+    /// A **file row** answers in any buffer, at no line. A hunk or diff line
+    /// answers per [`Scope`] (#184): in the status buffer the enclosing
+    /// section says what its numbers count; a diff buffer says it for every
+    /// row; a buffer with no translation built answers none.
+    pub(super) fn editor_target(&self, scope: Scope) -> Option<EditorTarget> {
+        let index = self.selected?;
+        let path = self.file_at(index, ActionId::VisitFile)?;
+        // A row with no line of its own - a file - opens at the top, in any
+        // buffer; one with a line needs the section that says what it counts.
+        let Some(line) = self.new_side_line(index) else {
+            return Some(EditorTarget { path, line: None });
+        };
+        let basis = match scope {
+            Scope::Inert => return None,
+            Scope::Fixed(basis) => basis,
+            Scope::Sectioned => match self.enclosing_section_at(index)? {
+                SectionKind::Unstaged => Basis::Worktree,
+                SectionKind::Staged => Basis::Index,
+                _ => return None,
+            },
+        };
+        Some(EditorTarget {
+            path,
+            line: Some((line, basis)),
+        })
+    }
+
+    /// The line a hunk or diff line stands for on its diff's new side;
+    /// `None` for any other row. These rules are **chosen, not probed
+    /// against a live magit** - a hunk is its first changed line, a deleted line the
+    /// line that now follows it - so they are not claimed as parity.
+    ///
+    /// A hunk is its first line. A deleted line has no new number, so it is
+    /// the line that now follows it: the next row's, else the previous
+    /// row's plus one, else the hunk's start.
+    fn new_side_line(&self, index: usize) -> Option<u32> {
+        let run = |nodes: &mut dyn Iterator<Item = &Node>| {
+            nodes
+                .map_while(|n| match n {
+                    Node::DiffLine { new_lineno, .. } => Some(*new_lineno),
+                    _ => None,
+                })
+                .flatten()
+                .next()
+        };
+        match self.node_at(index)? {
+            // The first changed line, not the hunk's own start: that is up to
+            // three lines of context above the change. A hunk with no change
+            // row (cannot happen from git) falls back to its start.
+            Node::Hunk { ranges, .. } => self.nodes[index + 1..]
+                .iter()
+                .take_while(|n| matches!(n, Node::DiffLine { .. }))
+                .position(|n| {
+                    matches!(
+                        n,
+                        Node::DiffLine {
+                            kind: LineKind::Add | LineKind::Del,
+                            ..
+                        }
+                    )
+                })
+                .and_then(|offset| self.new_side_line(index + 1 + offset))
+                .or(Some(ranges.new_start.max(1))),
+            Node::DiffLine {
+                new_lineno: Some(n),
+                ..
+            } => Some(*n),
+            Node::DiffLine { .. } => run(&mut self.nodes[index + 1..].iter())
+                .or_else(|| run(&mut self.nodes[..index].iter().rev()).map(|n| n + 1))
+                .or_else(|| {
+                    self.nodes[..index].iter().rev().find_map(|n| match n {
+                        Node::Hunk { ranges, .. } => Some(ranges.new_start.max(1)),
+                        _ => None,
+                    })
+                }),
+            _ => None,
+        }
+    }
+
     pub(super) fn current_file_path(&self) -> Option<String> {
         self.current_file_for(ActionId::IgnoreFile)
     }
@@ -975,7 +1090,7 @@ mod tests {
     }
 
     fn row_of(o: &Outline, pred: impl Fn(&Node) -> bool) -> usize {
-        o.nodes().iter().position(|n| pred(n)).expect("row exists")
+        o.nodes().iter().position(pred).expect("row exists")
     }
 
     fn commit_row(o: &Outline, sha: &str) -> usize {

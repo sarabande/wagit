@@ -355,8 +355,8 @@ fn the_current_tag_is_the_name_alone_even_away_from_the_tag() {
 /// **Why magit passes `--long`.** With `HEAD` sitting on the tag, plain
 /// `git describe --tags` answers `v1` where `--long` answers `v1-0-gabc`
 /// - and a parse that strips `-N-gHASH` needs the suffix to always be
-/// there. Without `--long` this case has nothing to strip and the read
-/// returns nothing at all.
+///   there. Without `--long` this case has nothing to strip and the read
+///   returns nothing at all.
 #[test]
 fn the_current_tag_is_found_with_head_on_the_tag() {
     let repo = two_authors();

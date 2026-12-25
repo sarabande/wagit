@@ -60,7 +60,7 @@ impl Args {
 
 /// `magit-commit-at-point`, as the row's own `interactive` spec reads it
 /// - resolved when the popup opened, which is where `Rebasing::commit`
-/// came from.
+///   came from.
 ///
 /// Cloned rather than borrowed for `args_of`'s reason: the borrow of
 /// `app.modal` has to end before the handler calls back into the session.

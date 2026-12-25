@@ -84,7 +84,6 @@ fn diverged() -> tempfile::TempDir {
 fn the_edit_message_row_is_no_longer_dimmed() {
     let repo = init_repo();
     let mut app = new_app(repo.path());
-    let mut driver = new_driver(repo.path());
     app.open_merge_transient();
 
     let row = rows(&app)

@@ -29,10 +29,10 @@
 //! question answered. `magit-stash-mode` nests each diffstat under a
 //! `commit` section - probed: `((diffstat) (commit . "stash@{0}") (stash))`
 //! - while the command looks up `(append '((diffstat)) root-ident)`, i.e.
-//! `((diffstat) (stash))`. No match, so `j` there raises "No diffstat in
-//! this buffer" however many diffstats the buffer draws. Reproduced rather
-//! than tidied: it is magit's behaviour, and #107 already records that a
-//! stash buffer's three diffstats are nested that way.
+//!   `((diffstat) (stash))`. No match, so `j` there raises "No diffstat in
+//!   this buffer" however many diffstats the buffer draws. Reproduced rather
+//!   than tidied: it is magit's behaviour, and #107 already records that a
+//!   stash buffer's three diffstats are nested that way.
 
 mod support;
 

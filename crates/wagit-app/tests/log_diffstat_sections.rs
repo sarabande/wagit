@@ -29,7 +29,7 @@ fn new_app(repo_path: &std::path::Path) -> App {
 
 fn log_with(repo: &std::path::Path, args: LogArgs) -> (App, TestDriver) {
     let mut app = new_app(repo);
-    let mut driver = new_driver(repo);
+    let driver = new_driver(repo);
     app.open_log_with(args, false).expect("open the log");
     (app, driver)
 }
@@ -89,7 +89,7 @@ fn kinds(app: &App) -> Vec<&'static str> {
 #[test]
 fn stat_alone_renders_a_diffstat_section() {
     let repo = one_addition();
-    let (mut app, mut driver) = log_with(repo.path(), ungraphed_stat(1));
+    let (app, _driver) = log_with(repo.path(), ungraphed_stat(1));
 
     // `-n1` over one commit is exactly at its limit (#164).
     assert_eq!(
@@ -106,7 +106,7 @@ fn stat_alone_renders_a_diffstat_section() {
 #[test]
 fn the_diffstat_row_carries_the_files_real_added_and_removed_counts() {
     let repo = one_addition();
-    let (mut app, mut driver) = log_with(repo.path(), ungraphed_stat(1));
+    let (app, _driver) = log_with(repo.path(), ungraphed_stat(1));
 
     let row = app
         .nodes()
@@ -130,7 +130,7 @@ fn the_diffstat_row_carries_the_files_real_added_and_removed_counts() {
 #[test]
 fn patch_and_stat_together_draw_the_diffstat_before_the_file_sections() {
     let repo = one_addition();
-    let (mut app, mut driver) = log_with(repo.path(), ungraphed_patch_and_stat(1));
+    let (app, _driver) = log_with(repo.path(), ungraphed_patch_and_stat(1));
 
     // `-n1` over one commit is exactly at its limit (#164).
     assert_eq!(
@@ -154,7 +154,7 @@ fn patch_and_stat_together_draw_the_diffstat_before_the_file_sections() {
 #[test]
 fn graph_on_leaves_the_diffstat_as_flat_text() {
     let repo = one_addition();
-    let (mut app, mut driver) = log_with(
+    let (app, _driver) = log_with(
         repo.path(),
         LogArgs {
             stat: true,
@@ -375,7 +375,7 @@ fn move_sibling_on_a_diffstat_file_never_lands_on_another_commits_diffstat() {
         run(repo.path(), &["add", "-A"]);
         run(repo.path(), &["commit", "-qm", &format!("add {name}")]);
     }
-    let (mut app, mut driver) = log_with(repo.path(), ungraphed_stat(2));
+    let (mut app, _driver) = log_with(repo.path(), ungraphed_stat(2));
 
     let first_diffstat_file = app
         .nodes()

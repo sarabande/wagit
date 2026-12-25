@@ -113,7 +113,7 @@ fn select<F: Fn(&Node) -> bool>(driver: &mut TestDriver, app: &mut App, matches:
 /// would shut it again - which is what made the first cut of
 /// `a_stash_visit_strips_a_stat_written_into_its_own_default` fail
 /// looking for rows it had just hidden.
-fn expand_stashes(driver: &mut TestDriver, app: &mut App, repo: &std::path::Path) {
+fn expand_stashes(driver: &mut TestDriver, app: &mut App, _repo: &std::path::Path) {
     if app.nodes().iter().any(|n| matches!(n, Node::Stash { .. })) {
         return;
     }

@@ -463,11 +463,11 @@ index d498ffc..a484ea0 100644
     /// breaking the `index` line's own mode-field parsing (an off-by-one
     /// into the sha instead of the mode, say) survived every one of them
     /// - the default `Regular` coincidentally matched what each expected.
-    /// Confirmed by mutating `rest.split_whitespace().nth(1)` to
-    /// `.nth(0)` and re-running the suite before this test existed: every
-    /// other test here still passed. An executable file modified with no
-    /// mode change (`index ..`, no `new file`/`deleted file`/`new mode`
-    /// line) is the one shape that actually exercises this line.
+    ///   Confirmed by mutating `rest.split_whitespace().nth(1)` to
+    ///   `.nth(0)` and re-running the suite before this test existed: every
+    ///   other test here still passed. An executable file modified with no
+    ///   mode change (`index ..`, no `new file`/`deleted file`/`new mode`
+    ///   line) is the one shape that actually exercises this line.
     #[test]
     fn a_plain_index_lines_mode_is_read_correctly() {
         let text = "\

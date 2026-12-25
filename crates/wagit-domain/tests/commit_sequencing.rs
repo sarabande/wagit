@@ -109,7 +109,7 @@ impl StatusOps for FakeService {
         &self,
         _revs: &[String],
     ) -> Result<Vec<Option<wagit_domain::types::ShortStat>>, wagit_domain::GitError> {
-        { unreachable!("not exercised by this test file") }
+        unreachable!("not exercised by this test file")
     }
     fn unpushed_commits(&self) -> Result<Vec<Commit>, wagit_domain::GitError> {
         unreachable!("not exercised by this test file")
@@ -467,7 +467,8 @@ fn every_row_forwards_every_switch_it_can_carry() {
         reuse_message: None,
     };
 
-    let rows: Vec<(&str, Box<dyn Fn(&FakeService)>)> = vec![
+    type Row<'a> = (&'a str, Box<dyn Fn(&FakeService)>);
+    let rows: Vec<Row> = vec![
         (
             "c commit",
             Box::new(move |s: &FakeService| {

@@ -60,7 +60,11 @@ fn to_commit(driver: &mut TestDriver, app: &mut App, nth: usize) {
     panic!("no commit row {nth} in the status buffer");
 }
 
-fn typed_after_log_other(driver: &mut TestDriver, app: &mut App, repo: &std::path::Path) -> String {
+fn typed_after_log_other(
+    driver: &mut TestDriver,
+    app: &mut App,
+    _repo: &std::path::Path,
+) -> String {
     driver.press(app, key('l'));
     driver.press(app, key('o'));
     typed(app)
