@@ -579,8 +579,8 @@ mod tests {
     /// The abbreviation runs straight onto the digits, as `"%2d%-4c"` does.
     #[test]
     fn the_status_margin_is_author_then_abbreviated_age() {
-        let line = rendered(STATUS, "Jun Chen", 1_000_000, 1_000_000 + 86_400 * 3, 0);
-        assert_eq!(line, "Jun Chen            3d ");
+        let line = rendered(STATUS, "Ada King", 1_000_000, 1_000_000 + 86_400 * 3, 0);
+        assert_eq!(line, "Ada King            3d ");
         assert_eq!(line.chars().count(), width(STATUS));
     }
 
@@ -588,8 +588,8 @@ mod tests {
     /// `" 3 days"`, not `" 3days"`.
     #[test]
     fn the_log_margin_spells_the_unit_out_after_a_space() {
-        let line = rendered(LOG, "Jun Chen", 1_000_000, 1_000_000 + 86_400 * 3, 0);
-        assert_eq!(line, "Jun Chen            3 days    ");
+        let line = rendered(LOG, "Ada King", 1_000_000, 1_000_000 + 86_400 * 3, 0);
+        assert_eq!(line, "Ada King            3 days    ");
         assert_eq!(line.chars().count(), width(LOG));
     }
 
